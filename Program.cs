@@ -1,18 +1,18 @@
-﻿// Print the bitboard
-static void PrintBitBoard(ulong board){
-    for (int rank = 7; rank >= 0; rank--)
+﻿internal class Program
+{
+    const string InitialFen  = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    const string KiwipeteFen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -";
+
+    static void Main()
     {
-        Console.Write($"{rank + 1}  "); // 8 down to 1
-        for (int file = 0; file < 8; file++)
-        {
-            int square = rank * 8 + file; // A1 = bit 0, H8 = bit 63
-            Console.Write((board & (1UL << square)) != 0 ? "1 " : ". ");
-        }
-        Console.WriteLine();
+        System.Console.WriteLine("Initial position:");
+        System.Console.WriteLine(FenBoard.Render(InitialFen));
+        System.Console.WriteLine();
+        System.Console.WriteLine("Kiwipete:");
+        System.Console.WriteLine(FenBoard.Render(KiwipeteFen));
+        System.Console.WriteLine();
+
+        ulong nodes = Perft.Run(new Position(), 0);
+        System.Console.WriteLine($"perft(0) = {nodes}");  // 1
     }
-    Console.WriteLine("   A B C D E F G H");   
 }
-
-Bitboard bitboard = new Bitboard();
-
-PrintBitBoard(bitboard.GetBoard());
