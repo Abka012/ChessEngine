@@ -134,8 +134,8 @@ public static class Attacks
         if ((Pawn[1 - byColor, sq] & pawns) != 0) return true;
         if ((Knight[sq] & knights) != 0) return true;
         if ((King[sq] & king) != 0) return true;
-        if ((BishopAttacks(sq, occ) & (bishops | queens)) != 0) return true;
-        if ((RookAttacks(sq, occ) & (rooks | queens)) != 0) return true;
+        if ((Magic.BishopAttacks(sq, occ) & (bishops | queens)) != 0) return true;
+        if ((Magic.RookAttacks(sq, occ) & (rooks | queens)) != 0) return true;
 
         return false;
     }

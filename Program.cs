@@ -2,14 +2,14 @@
 {
     static void Main()
     {
+        Magic.Init();   // call once at startup
+
         var pos = Fen.Parse(Fen.Initial);
-        for (int d = 1; d <= 5; d++)
-            System.Console.WriteLine($"perft({d}) = {Perft.Run(pos, d)}");
-
-        System.Console.WriteLine();
-
-        var kp = Fen.Parse(Fen.Kiwipete);
-        for (int d = 1; d <= 4; d++)
-            System.Console.WriteLine($"kiwipete perft({d}) = {Perft.Run(kp, d)}");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        ulong nodes = Perft.Run(pos, 5);
+        sw.Stop();
+        System.Console.WriteLine(
+            $"perft(5) = {nodes} in {sw.Elapsed.TotalSeconds:F2}s "
+          + $"({nodes / sw.Elapsed.TotalSeconds / 1_000_000:F2} Mnps)");
     }
 }

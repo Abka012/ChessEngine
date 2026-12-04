@@ -80,8 +80,8 @@ public static class MoveGenerator
         {
             int from = BitOperations.TrailingZeroCount(pieces);
             ulong attacks = isBishop
-                ? Attacks.BishopAttacks(from, occ)
-                : Attacks.RookAttacks  (from, occ);
+                ? Magic.BishopAttacks(from, occ)
+                : Magic.RookAttacks  (from, occ);
             attacks &= ~ours;
             n = EmitTargets(dest, n, from, attacks, enemy);
             pieces &= pieces - 1;
