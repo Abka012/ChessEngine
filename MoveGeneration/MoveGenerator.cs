@@ -57,7 +57,7 @@ public static class MoveGenerator
         return EmitTargets(dest, n, from, attacks, enemy);
     }
     
-    static int EmitTargets(Span<Move> dest, int n, int from, ulong targets, ulong enemy)
+    internal static int EmitTargets(Span<Move> dest, int n, int from, ulong targets, ulong enemy)
     {
         while (targets != 0)
         {
