@@ -2,25 +2,17 @@
 {
     static void Main()
     {
-        int Sq(string s) => (s[1] - '1') * 8 + (s[0] - 'a');
+        Span<Move> buf = stackalloc Move[256];
 
-        Move pawnPush = new(Sq("e2"), Sq("e4"), MoveFlag.DoublePawnPush);
-        Move castle   = new(Sq("e1"), Sq("g1"), MoveFlag.KingsideCastle);
-        Move promo    = new(Sq("e7"), Sq("e8"), MoveFlag.PromoteQueen);
-        Move ep       = new(Sq("e5"), Sq("d6"), MoveFlag.EnPassant);
+        var initial = Fen.Parse(Fen.Initial);
+        int n1 = MoveGenerator.GeneratePseudoLegal(initial, buf);
+        System.Console.WriteLine($"Initial position: {n1} pseudo-legal moves");
 
-        foreach (var m in new[] { pawnPush, castle, promo, ep })
-        {
-            System.Console.WriteLine(
-                $"{m.ToUci(),-5}  flag={m.Flag,-15} "
-              + $"capture={m.IsCapture} promo={m.IsPromotion} "
-              + $"castle={m.IsCastle} ep={m.IsEnPassant}");
-        }
+        var kiwipete = Fen.Parse(Fen.Kiwipete);
+        int n2 = MoveGenerator.GeneratePseudoLegal(kiwipete, buf);
+        System.Console.WriteLine($"Kiwipete:         {n2} pseudo-legal moves");
 
-        // Round-trip sanity: pack and unpack
-        Move m2 = new(Sq("a1"), Sq("h8"), MoveFlag.Capture);
-        System.Diagnostics.Debug.Assert(m2.From == Sq("a1"));
-        System.Diagnostics.Debug.Assert(m2.To   == Sq("h8"));
-        System.Diagnostics.Debug.Assert(m2.IsCapture);
+        for (int i = 0; i < n1; i++) System.Console.Write(buf[i].ToUci() + " ");
+        System.Console.WriteLine();
     }
 }
