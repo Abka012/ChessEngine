@@ -11,14 +11,12 @@ public static class AlphaBetaSearch
     };
 
     public static int Search(Position pos, int depth)
-        => pos.WhiteToMove
-            ? AlphaBetaMax(pos, -Infinity, Infinity, depth)
-            : AlphaBetaMin(pos, -Infinity, Infinity, depth);
+        => Negamax(pos, -Infinity, Infinity, depth);
 
-    private static int AlphaBetaMax(Position pos, int alpha, int beta, int depthLeft)
+    private static int Negamax(Position pos, int alpha, int beta, int depthLeft)
     {
         if (depthLeft == 0)
-            return Evaluate(pos);
+            return Quiescence(pos, alpha, beta);
 
         int bestValue = -Infinity;
 
@@ -31,7 +29,7 @@ public static class AlphaBetaSearch
 
             pos.MakeMove(move);
 
-            int score = AlphaBetaMin(pos, alpha, beta, depthLeft - 1);
+            int score = -Negamax(pos, -beta, -alpha, depthLeft - 1);
 
             pos.UnmakeMove(move);
 
@@ -50,12 +48,18 @@ public static class AlphaBetaSearch
         return bestValue;
     }
 
-    private static int AlphaBetaMin(Position pos, int alpha, int beta, int depthLeft)
+    private static int Quiescence(Position pos, int alpha, int beta)
     {
-        if (depthLeft == 0)
-            return -Evaluate(pos);
+        int standPat = Evaluate(pos);
 
-        int bestValue = Infinity;
+        // Stand pat
+        if (standPat >= beta)
+            return standPat;
+
+        if (standPat > alpha)
+            alpha = standPat;
+
+        int bestValue = standPat;
 
         Span<Move> moves = stackalloc Move[256];
         int n = LegalMoveGenerator.Generate(pos, moves);
@@ -64,22 +68,25 @@ public static class AlphaBetaSearch
         {
             Move move = moves[i];
 
+            if (!move.IsCapture && !move.IsPromotion)
+                continue;
+
             pos.MakeMove(move);
 
-            int score = AlphaBetaMax(pos, alpha, beta, depthLeft - 1);
+            int score = -Quiescence(pos, -beta, -alpha);
 
             pos.UnmakeMove(move);
 
-            if (score < bestValue)
+            if (score > bestValue)
             {
                 bestValue = score;
 
-                if (score < beta)
-                    beta = score;
+                if (score > alpha)
+                    alpha = score;
             }
 
-            if (score <= alpha)
-                return score; // Alpha cutoff
+            if (bestValue >= beta)
+                break;
         }
 
         return bestValue;
