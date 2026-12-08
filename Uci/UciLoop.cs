@@ -11,10 +11,25 @@ public static class UciLoop
     private static Task? _searchTask;
     private static readonly object _searchLock = new();
 
+    // Opening book for variety in the opening phase (so we don't play the same
+    // first moves every game). Loaded from CHESS_ENGINE_BOOK or ./book.bin.
+    private static OpeningBook? _book;
+    private static int _pliesSinceNewGame;
+    private const int MaxBookPlies = 12;
+
     public static void Run()
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         Console.InputEncoding = System.Text.Encoding.UTF8;
+
+        // Load the Polyglot opening book (CHESS_ENGINE_BOOK or ./book.bin) so the
+        // engine plays varied openings instead of the same first moves every game.
+        string? bookPath = OpeningBook.LoadDefault();
+        if (bookPath is not null)
+        {
+            _book = new OpeningBook();
+            _book.Load(bookPath);
+        }
 
         string? line;
         while ((line = Console.In.ReadLine()) is not null)
@@ -59,6 +74,7 @@ public static class UciLoop
                 WaitForSearch();
                 AlphaBetaSearch.Table.Clear();
                 _position = Fen.Parse(Fen.Initial);
+                _pliesSinceNewGame = 0;
                 return true;
 
             case "stop":
@@ -178,6 +194,24 @@ public static class UciLoop
         int opponentTimeMs = _position.WhiteToMove ? (gp.BtimeMs ?? 0) : (gp.WtimeMs ?? 0);
         int myIncMs = _position.WhiteToMove ? (gp.WincMs ?? 0) : (gp.BincMs ?? 0);
         int opponentIncMs = _position.WhiteToMove ? (gp.BincMs ?? 0) : (gp.WincMs ?? 0);
+
+        // Opening book: play a weighted-random book move for the first N plies so
+        // we don't repeat the same opening every game. Falls back to search when
+        // the book has no entry or we're past the opening phase.
+        _pliesSinceNewGame++;
+        if (_book is not null && _pliesSinceNewGame <= MaxBookPlies)
+        {
+            var probe = _book.Probe(_position);
+            if (probe is { } p)
+            {
+                lock (_searchLock)
+                {
+                    SendInfo(new SearchResult { Depth = 0, Score = 0, Nodes = 1, Elapsed = TimeSpan.Zero, PrincipalVariation = p.move.ToUci() });
+                    SendBestMove(p.move);
+                }
+                return;
+            }
+        }
 
         var limits = TimeManager.FromGo(
             depth: gp.Depth,

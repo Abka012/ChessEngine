@@ -338,7 +338,7 @@ public static class MatchRunner
         if (IsInsufficientMaterial(pos)) return "1/2-1/2";
 
         ulong key = PolyglotHash.Compute(pos);
-        if (repetition.TryGetValue(key, out int count) && count >= 2) return "1/2-1/2";
+        if (repetition.TryGetValue(key, out int count) && count >= 3) return "1/2-1/2";
 
         return null;
     }

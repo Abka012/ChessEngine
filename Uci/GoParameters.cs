@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 /// <summary>
 /// Parsed parameters from a UCI <c>go</c> command.
 /// </summary>
@@ -11,7 +13,7 @@ public sealed class GoParameters
     public int? BincMs;
     public int? Movestogo;
 
-    public static bool TryParse(string args, out GoParameters? parameters)
+    public static bool TryParse(string args, [NotNullWhen(true)] out GoParameters? parameters)
     {
         parameters = new GoParameters();
 
