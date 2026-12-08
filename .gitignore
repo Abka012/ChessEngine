@@ -4,3 +4,6 @@ obj/
 
 # Environment variables
 .env
+
+# Polyglot
+book.bin
