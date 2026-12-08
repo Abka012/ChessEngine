@@ -2,12 +2,9 @@ using System.Numerics;
 
 public sealed class OpeningBook
 {
-    private const int EntrySize = 8;
+    // Polyglot entry layout: key(u64) + move(u16) + weight(u16) + learn(u32) = 16 bytes.
+    private const int EntrySize = 16;
 
-    // Polyglot move encoding:
-    //   bits 0-5   = to square
-    //   bits 6-11  = from square
-    //   bits 12-15 = promotion piece (0=none, 1=knight, 2=bishop, 3=rook, 4=queen)
     private const int MoveToMask = 0x3F;
     private const int MoveFromShift = 6;
     private const int MoveFromMask = 0x3F;
@@ -27,6 +24,8 @@ public sealed class OpeningBook
     private bool _loaded;
 
     public bool IsLoaded => _loaded;
+
+    public int Count => _entries.Length;
 
     public void Load(string path)
     {
@@ -56,7 +55,6 @@ public sealed class OpeningBook
             };
         }
 
-        // Polyglot books are sorted by key; sort anyway to be safe.
         Array.Sort(entries, (a, b) => a.Key.CompareTo(b.Key));
 
         _entries = entries;
@@ -64,15 +62,55 @@ public sealed class OpeningBook
     }
 
     /// <summary>
+    /// Load the opening book from <see cref="CHESS_ENGINE_BOOK"/>, falling back to
+    /// <c>./book.bin</c> (walking up parent directories) when present.
+    /// Returns the path actually loaded, or null when disabled.
+    /// </summary>
+    public static string? LoadDefault()
+    {
+        string? env = Environment.GetEnvironmentVariable("CHESS_ENGINE_BOOK");
+        List<string> candidates = new();
+
+        if (!string.IsNullOrWhiteSpace(env))
+            candidates.Add(env);
+
+        // Relative book.bin next to the current working directory, then walk up
+        // a few parent directories so tests (run from a subdirectory) still find it.
+        string current = Directory.GetCurrentDirectory();
+        candidates.Add(Path.Combine(current, "book.bin"));
+        DirectoryInfo? dir = Directory.GetParent(current);
+        for (int i = 0; dir is not null && i < 5; i++)
+        {
+            candidates.Add(Path.Combine(dir.FullName, "book.bin"));
+            dir = Directory.GetParent(dir.FullName);
+        }
+
+        foreach (string raw in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+            string path = Path.IsPathRooted(raw) ? raw : Path.Combine(current, raw);
+            if (File.Exists(path))
+            {
+                var book = new OpeningBook();
+                book.Load(path);
+                return path;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Probes the book for a move from the given position.
-    /// Returns null if no book entry exists, or the position hash if caller wants it.
+    /// Returns null if no book entry exists, or the decoded legal move.
     /// </summary>
     public (Move move, ulong key)? Probe(Position pos)
     {
         if (!_loaded || _entries.Length == 0)
             return null;
 
-        ulong key = Zobrist.Hash(pos);
+        ulong key = PolyglotHash.Compute(pos);
 
         int lo = 0;
         int hi = _entries.Length - 1;
@@ -95,6 +133,9 @@ public sealed class OpeningBook
         if (found < 0)
             return null;
 
+        Span<Move> legal = stackalloc Move[256];
+        int n = LegalMoveGenerator.Generate(pos, legal);
+
         // Gather all entries with the same key (multiple book moves for one position).
         var candidates = new List<(ushort move, ushort weight)>();
         int i = found;
@@ -110,7 +151,6 @@ public sealed class OpeningBook
             i++;
         }
 
-        // Weighted random selection.
         int totalWeight = 0;
         foreach (var c in candidates)
             totalWeight += c.weight;
@@ -125,38 +165,36 @@ public sealed class OpeningBook
             running += c.weight;
             if (roll < running)
             {
-                Move move = DecodeMove(c.move, pos);
-                return (move, key);
+                Move? move = DecodeMove(c.move, pos, legal);
+                if (move is not null)
+                    return (move.Value, key);
             }
         }
 
         return null;
     }
 
-    private static Move DecodeMove(ushort encoded, Position pos)
+    private static Move? DecodeMove(ushort encoded, Position pos, Span<Move> legal)
     {
         int to = encoded & MoveToMask;
         int from = (encoded >> MoveFromShift) & MoveFromMask;
         int promo = (encoded >> MovePromoShift) & MovePromoMask;
 
-        MoveFlag flag = MoveFlag.Quiet;
-
-        // Determine if capture by checking the destination square.
-        if (pos.Squares[to] != Piece.None)
-            flag = MoveFlag.Capture;
-
-        if (promo != 0)
+        // Castling in Polyglot is encoded as a king two-square quiet move (e.g. e1g1).
+        // Match it to the corresponding legal castle move so we emit the right flag.
+        foreach (Move m in legal)
         {
-            bool white = pos.WhiteToMove;
-            int colorOffset = white ? 0 : 6;
-            Piece promoPiece = (Piece)(colorOffset + promo); // 1=knight, 2=bishop, 3=rook, 4=queen
+            if (m.From != from || m.To != to)
+                continue;
 
-            flag = flag == MoveFlag.Capture
-                ? (MoveFlag)(12 + (promo - 1)) // PromoCaptureKnight..PromoCaptureQueen
-                : (MoveFlag)(8 + (promo - 1));  // PromoteKnight..PromoteQueen
+            if (promo == 0)
+                return m;   // quiet, capture, ep or castle — legal move already has the right flag.
+
+            if (m.IsPromotion && m.PromotionPieceIndex == promo - 1)
+                return m;
         }
 
-        return new Move(from, to, flag);
+        return null;
     }
 
     private static ulong ReadUInt64BigEndian(byte[] b, int offset)

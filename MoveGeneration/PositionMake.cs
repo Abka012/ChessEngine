@@ -14,14 +14,79 @@ public sealed partial class Position
             ? (whiteMoving ? Piece.BlackPawn : Piece.WhitePawn)
             : Squares[to];
 
-        // 1. Save irreversible state
+        // --- Incremental hash update (XOR is self-inverse) -----------------
+        int oldRights = (int)Castling;
+        int oldEp = EpSquare;
+        int newEp = move.Flag == MoveFlag.DoublePawnPush
+            ? (whiteMoving ? to - 8 : to + 8)
+            : -1;
+
+        ulong h = Hash;
+
+        // moving piece: from -> to
+        int pi = PieceIndex(moving);
+        h ^= TableRef(pi * 64 + from);
+        h ^= TableRef(pi * 64 + to);
+
+        // captured piece removed
+        if (captured != Piece.None)
+        {
+            int capSq = move.IsEnPassant
+                ? (whiteMoving ? to - 8 : to + 8)
+                : to;
+            h ^= TableRef(PieceIndex(captured) * 64 + capSq);
+        }
+
+        // promotion: pawn that landed on `to` becomes the promo piece
+        if (move.IsPromotion)
+        {
+            int pawnPi = PieceIndex(whiteMoving ? Piece.WhitePawn : Piece.BlackPawn);
+            Piece promo = ApplyPromoPiece(moving, move.PromotionPieceIndex);
+            int promoPi = PieceIndex(promo);
+            h ^= TableRef(pawnPi * 64 + to);
+            h ^= TableRef(promoPi * 64 + to);
+        }
+
+        // castling rook move
+        if (move.Flag == MoveFlag.KingsideCastle)
+        {
+            int rFrom = whiteMoving ? 7 : 63;
+            int rTo   = whiteMoving ? 5 : 61;
+            int rPi = PieceIndex(whiteMoving ? Piece.WhiteRook : Piece.BlackRook);
+            h ^= TableRef(rPi * 64 + rFrom);
+            h ^= TableRef(rPi * 64 + rTo);
+        }
+        else if (move.Flag == MoveFlag.QueensideCastle)
+        {
+            int rFrom = whiteMoving ? 0 : 56;
+            int rTo   = whiteMoving ? 3 : 59;
+            int rPi = PieceIndex(whiteMoving ? Piece.WhiteRook : Piece.BlackRook);
+            h ^= TableRef(rPi * 64 + rFrom);
+            h ^= TableRef(rPi * 64 + rTo);
+        }
+
+        // castling rights (updated below)
+        int newRights = (int)(Castling & CastlingRightsMask[from] & CastlingRightsMask[to]);
+        h ^= CastlingContrib(oldRights) ^ CastlingContrib(newRights);
+
+        // en passant file
+        if (oldEp >= 0) h ^= TableRef(772 + (oldEp & 7));
+        if (newEp >= 0) h ^= TableRef(772 + (newEp & 7));
+
+        // side to move flips
+        h ^= TableRef(780);
+
+        // 1. Save irreversible state (hash BEFORE this move)
         _undoStack[_undoTop++] = new UndoInfo
         {
             Castling      = Castling,
             EpSquare      = EpSquare,
             HalfmoveClock = HalfmoveClock,
             Captured      = captured,
+            Hash          = Hash,
         };
+
+        Hash = h;
 
         // 2. Update castling rights based on from/to squares
         Castling &= CastlingRightsMask[from] & CastlingRightsMask[to];
@@ -67,6 +132,25 @@ public sealed partial class Position
         WhiteOccupied = w;
         BlackOccupied = b;
         AllOccupied = w | b;
+    }
+
+    public Position Clone()
+    {
+        var clone = new Position();
+        Array.Copy(Pieces, clone.Pieces, Pieces.Length);
+        Array.Copy(Squares, clone.Squares, Squares.Length);
+        clone.WhiteOccupied = WhiteOccupied;
+        clone.BlackOccupied = BlackOccupied;
+        clone.AllOccupied = AllOccupied;
+        clone.WhiteToMove = WhiteToMove;
+        clone.Castling = Castling;
+        clone.EpSquare = EpSquare;
+        clone.HalfmoveClock = HalfmoveClock;
+        clone.FullmoveNumber = FullmoveNumber;
+        clone.Hash = Hash;
+        Array.Copy(_undoStack, clone._undoStack, _undoStack.Length);
+        clone._undoTop = _undoTop;
+        return clone;
     }
 
     public void UnmakeMove(Move move)
@@ -123,7 +207,35 @@ public sealed partial class Position
             else MoveRookForCastle(59, 56);
         }
 
+        Hash = u.Hash;
         RebuildOccupancy();
+    }
+
+    private static int PieceIndex(Piece p)
+    {
+        int kind = (int)p % 6;        // 0=P,1=N,2=B,3=R,4=Q,5=K
+        bool white = (int)p < 6;      // WhitePawn..WhiteKing = 0..5
+        // Standard Polyglot: black pieces get even indices, white get odd.
+        return kind * 2 + (white ? 1 : 0);
+    }
+
+    private static ulong TableRef(int index) => PolyglotHash.Table[index];
+
+    private static ulong CastlingContrib(int rights)
+    {
+        ulong h = 0;
+        if ((rights & (int)CastlingRights.WhiteKingside) != 0) h ^= PolyglotHash.Table[768];
+        if ((rights & (int)CastlingRights.WhiteQueenside) != 0) h ^= PolyglotHash.Table[769];
+        if ((rights & (int)CastlingRights.BlackKingside) != 0) h ^= PolyglotHash.Table[770];
+        if ((rights & (int)CastlingRights.BlackQueenside) != 0) h ^= PolyglotHash.Table[771];
+        return h;
+    }
+
+    private static Piece ApplyPromoPiece(Piece moving, int promoIndex)
+    {
+        bool white = (int)moving < 6;
+        int offset = white ? 0 : 6;
+        return (Piece)(offset + 1 + promoIndex); // 1=N,2=B,3=R,4=Q
     }
 
     public void Validate()

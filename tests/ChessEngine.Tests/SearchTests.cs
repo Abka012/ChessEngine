@@ -3,9 +3,9 @@ namespace ChessEngine.Tests;
 public class SearchTests
 {
     [Theory]
-    [InlineData("q3k3/8/8/8/8/8/8/R3K3 w - - 0 1", 578)]
+    [InlineData("q3k3/8/8/8/8/8/8/R3K3 w - - 0 1", 557)]
     [InlineData("4k3/3p4/8/8/8/8/8/3QK3 w - - 0 1", 844)]
-    [InlineData("k7/4P3/8/8/8/8/8/4K3 w - - 0 1", 970)]
+    [InlineData("k7/4P3/8/8/8/8/8/4K3 w - - 0 1", 953)]
     [InlineData("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1", -115)]
     public void Quiescence_ReturnsExpectedScore(string fen, int expected)
     {

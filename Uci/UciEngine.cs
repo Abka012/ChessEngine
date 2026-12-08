@@ -14,11 +14,12 @@ public sealed class UciEngine : IDisposable
     public string EngineName => _engineName;
     public bool IsReady { get; private set; }
 
-    public UciEngine(string path)
+    public UciEngine(string path, string? arguments = null)
     {
         var psi = new ProcessStartInfo
         {
             FileName = path,
+            Arguments = arguments ?? "",
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -27,7 +28,7 @@ public sealed class UciEngine : IDisposable
         };
 
         _process = Process.Start(psi)
-            ?? throw new InvalidOperationException($"Failed to start Stockfish at {path}");
+            ?? throw new InvalidOperationException($"Failed to start engine at {path}");
 
         _input = _process.StandardInput;
         _output = _process.StandardOutput;

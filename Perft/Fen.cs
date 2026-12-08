@@ -62,6 +62,8 @@ public static class Fen
             pos.BlackOccupied |= pos.Pieces[p];
         pos.AllOccupied = pos.WhiteOccupied | pos.BlackOccupied;
 
+        pos.Hash = PolyglotHash.Compute(pos);
+
         return pos;
     }
 

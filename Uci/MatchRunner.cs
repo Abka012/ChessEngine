@@ -1,151 +1,389 @@
 using System.Numerics;
+using ChessEngine.Pgn;
 
 public sealed class MatchResult
 {
+    public string EngineAName = "";
+    public string EngineBName = "";
+
     public int EngineAWins;
     public int EngineBWins;
     public int Draws;
     public int TotalGames;
-    public string EngineAName = "";
-    public string EngineBName = "";
 
     public double EngineAScore => EngineAWins + 0.5 * Draws;
     public double EngineBScore => EngineBWins + 0.5 * Draws;
-}
 
-public sealed class MatchRunner
-{
-    private readonly UciEngine _engineA;
-    private readonly UciEngine _engineB;
-    private readonly int _gamesPerColor;
-    private readonly int _timeMs;
+    public double EngineAPercent => TotalGames > 0 ? 100.0 * EngineAScore / TotalGames : 0;
 
-    public MatchRunner(UciEngine engineA, UciEngine engineB, int gamesPerColor = 2, int timeMs = 1000)
+    /// <summary>Elo of Engine A relative to Engine B.</summary>
+    public double EloEstimate
     {
-        _engineA = engineA;
-        _engineB = engineB;
-        _gamesPerColor = gamesPerColor;
-        _timeMs = timeMs;
+        get
+        {
+            if (TotalGames == 0) return 0;
+            double score = EngineAScore / TotalGames;
+            score = Math.Clamp(score, 1e-9, 1.0 - 1e-9);
+            return 400.0 * Math.Log10(score / (1.0 - score));
+        }
     }
 
-    public MatchResult Run()
+    /// <summary>Approximate 95% confidence half-width on the Elo estimate.</summary>
+    public double EloConfidenceInterval
     {
+        get
+        {
+            if (TotalGames == 0) return 0;
+            double p = Math.Clamp(EngineAScore / TotalGames, 1e-9, 1.0 - 1e-9);
+            double se = Math.Sqrt(p * (1.0 - p) / TotalGames);
+            double lo = Math.Clamp(p - 1.96 * se, 0.0, 1.0);
+            double hi = Math.Clamp(p + 1.96 * se, 0.0, 1.0);
+            if (lo <= 0.0 || hi >= 1.0) return double.NaN;
+            double eloLo = 400.0 * Math.Log10(lo / (1.0 - lo));
+            double eloHi = 400.0 * Math.Log10(hi / (1.0 - hi));
+            return Math.Max(Math.Abs(EloEstimate - eloLo), Math.Abs(eloHi - EloEstimate));
+        }
+    }
+}
+
+public enum MatchMode
+{
+    FixedDepth,
+    MoveTime,
+    Clock,
+}
+
+public sealed class MatchConfig
+{
+    public MatchMode Mode { get; set; } = MatchMode.FixedDepth;
+    public int Depth { get; set; } = 5;
+    public int MoveTimeMs { get; set; } = 1000;
+    public int ClockBaseMs { get; set; } = 300_000;
+    public int ClockIncrementMs { get; set; } = 0;
+    public int Games { get; set; } = 2;
+    public bool SwapColors { get; set; } = true;
+    public int Concurrency { get; set; } = 1;
+    public int MoveCap { get; set; } = 250;
+    public string EnginePath { get; set; } = "chess-engine";
+    public string EngineArgs { get; set; } = "--uci";
+    public int OurHashMB { get; set; } = 16;
+    public int StockfishHashMB { get; set; } = 16;
+}
+
+public static class MatchRunner
+{
+    public static MatchResult Run(MatchConfig config)
+    {
+        string stockfishPath = ResolveStockfish();
+        string enginePath = ResolveEnginePath(config.EnginePath);
+
         var result = new MatchResult
         {
-            EngineAName = _engineA.EngineName,
-            EngineBName = _engineB.EngineName,
+            EngineAName = "My Engine",
+            EngineBName = "Stockfish",
         };
 
-        // Engine A as white
-        for (int i = 0; i < _gamesPerColor; i++)
-        {
-            var game = PlayGame(_engineA, _engineB, Fen.Initial, _timeMs);
-            result.TotalGames++;
-            if (game.WhiteWin) result.EngineAWins++;
-            else if (game.BlackWin) result.EngineBWins++;
-            else result.Draws++;
-        }
+        var games = Enumerable.Range(0, config.Games).Select(i =>
+            (index: i, engineAWhite: config.SwapColors ? (i % 2 == 0) : true)).ToList();
 
-        // Engine B as white
-        for (int i = 0; i < _gamesPerColor; i++)
+        var lockObj = new object();
+        int completed = 0;
+
+        Parallel.ForEach(games, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, config.Concurrency) }, game =>
         {
-            var game = PlayGame(_engineB, _engineA, Fen.Initial, _timeMs);
-            result.TotalGames++;
-            if (game.WhiteWin) result.EngineBWins++;
-            else if (game.BlackWin) result.EngineAWins++;
-            else result.Draws++;
-        }
+            var outcome = PlayGame(
+                enginePath, config.EngineArgs, config.OurHashMB,
+                stockfishPath, config.StockfishHashMB,
+                config.Mode, config.Depth, config.MoveTimeMs,
+                config.ClockBaseMs, config.ClockIncrementMs,
+                config.MoveCap, game.engineAWhite);
+
+            lock (lockObj)
+            {
+                result.TotalGames++;
+                int completedNow = ++completed;
+                Console.WriteLine($"  Game {completedNow}/{config.Games}: {outcome.ResultString} " +
+                    $"({outcome.WhiteName} vs {outcome.BlackName})");
+
+                Console.WriteLine($"  FEN: {outcome.FinalFen}");
+
+                try
+                {
+                    Console.WriteLine(PgnWriter.WriteGame(
+                        outcome.WhiteName,
+                        outcome.BlackName,
+                        outcome.Result,
+                        outcome.Moves));
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"  PGN generation failed: {ex.Message}");
+                }
+
+                if (!string.IsNullOrEmpty(outcome.Reason))
+                    Console.WriteLine($"  Reason: {outcome.Reason}");
+
+                if (game.engineAWhite)
+                {
+                    result.EngineAName = outcome.WhiteName;
+                    result.EngineBName = outcome.BlackName;
+                    if (outcome.WhiteWin) result.EngineAWins++;
+                    else if (outcome.Draw) result.Draws++;
+                    else result.EngineBWins++;
+                }
+                else
+                {
+                    result.EngineAName = outcome.BlackName;
+                    result.EngineBName = outcome.WhiteName;
+                    if (outcome.BlackWin) result.EngineAWins++;
+                    else if (outcome.Draw) result.Draws++;
+                    else result.EngineBWins++;
+                }
+            }
+        });
 
         return result;
     }
 
-    private static GameResult PlayGame(UciEngine whiteEngine, UciEngine blackEngine, string fen, int timeMs)
+    private static string ResolveStockfish()
     {
-        Position pos = Fen.Parse(fen);
-        whiteEngine.UciNewGame();
-        blackEngine.UciNewGame();
+        string? env = Environment.GetEnvironmentVariable("CHESS_ENGINE_STOCKFISH");
+        if (!string.IsNullOrEmpty(env) && File.Exists(env)) return env;
 
-        Span<Move> legal = stackalloc Move[256];
-        Span<Move> next = stackalloc Move[256];
-
-        for (int ply = 0; ply < 500; ply++) // safety cap
+        string defaultDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".local", "opt", "stockfish");
+        if (Directory.Exists(defaultDir))
         {
-            UciEngine engine = pos.WhiteToMove ? whiteEngine : blackEngine;
-
-            string bestmove = engine.Go(
-                Fen.Write(pos),
-                wtime: timeMs,
-                btime: timeMs,
-                movetime: timeMs / 2);
-
-            string[] parts = bestmove.Split(' ');
-            string moveUci = parts[0];
-
-            Move move = Move.FromUci(moveUci, pos);
-
-            // Verify the move is legal
-            int n = LegalMoveGenerator.Generate(pos, legal);
-            bool found = false;
-            for (int i = 0; i < n; i++)
+            foreach (string name in new[]
             {
-                if (legal[i] == move)
-                {
-                    found = true;
-                    break;
-                }
-            }
-
-            if (!found)
-                break; // Engine sent illegal move — game over
-
-            pos.MakeMove(move);
-            pos.Validate();
-
-            // Check game end
-            int nextN = LegalMoveGenerator.Generate(pos, next);
-            if (nextN == 0)
+                "stockfish-linux-x86-64-universal",
+                "stockfish-linux-x86-64-avx2",
+                "stockfish",
+                "stockfish-ubuntu-x86-64-avx2",
+            })
             {
-                bool inCheck = IsInCheck(pos);
-                if (inCheck)
-                {
-                    // Side to move is checkmated — opponent wins
-                    return new GameResult { WhiteWin = !pos.WhiteToMove, BlackWin = pos.WhiteToMove };
-                }
-                return new GameResult { WhiteWin = false, BlackWin = false }; // stalemate
+                string candidate = Path.Combine(defaultDir, name);
+                if (File.Exists(candidate)) return candidate;
             }
         }
 
-        return new GameResult { WhiteWin = false, BlackWin = false }; // draw by move cap
+        throw new FileNotFoundException(
+            "Stockfish not found. Set CHESS_ENGINE_STOCKFISH or place it at ~/.local/opt/stockfish/");
     }
 
-    private static bool IsInCheck(Position pos)
+    private static string ResolveEnginePath(string enginePath)
     {
-        bool white = pos.WhiteToMove;
-        int kingSq = BitOperations.TrailingZeroCount(
-            pos.Pieces[(int)(white ? Piece.WhiteKing : Piece.BlackKing)]);
-        int them = white ? 1 : 0;
-        ulong enemyRQ = pos.Pieces[(int)(them == 0 ? Piece.WhiteRook : Piece.BlackRook)]
-                     | pos.Pieces[(int)(them == 0 ? Piece.WhiteQueen : Piece.BlackQueen)];
-        ulong enemyBQ = pos.Pieces[(int)(them == 0 ? Piece.WhiteBishop : Piece.BlackBishop)]
-                     | pos.Pieces[(int)(them == 0 ? Piece.WhiteQueen : Piece.BlackQueen)];
-        ulong enemyKnights = pos.Pieces[(int)(them == 0 ? Piece.WhiteKnight : Piece.BlackKnight)];
-        ulong enemyKing = pos.Pieces[(int)(them == 0 ? Piece.WhiteKing : Piece.BlackKing)];
-        ulong enemyPawns = pos.Pieces[(int)(them == 0 ? Piece.WhitePawn : Piece.BlackPawn)];
+        if (File.Exists(enginePath)) return enginePath;
+        string beside = Path.Combine(AppContext.BaseDirectory, enginePath);
+        if (File.Exists(beside)) return beside;
+        return enginePath;
+    }
 
-        ulong occ = pos.AllOccupied;
+    private sealed class GameOutcome
+    {
+        public string WhiteName = "";
+        public string BlackName = "";
+        public bool WhiteWin;
+        public bool BlackWin;
+        public bool Draw;
+        public string ResultString = "";
+        public string Result = "";
+        public string FinalFen = "";
+        public string Reason = "";
+        public List<string> Moves = new();
+    }
 
-        if ((Attacks.Pawn[1 - them, kingSq] & enemyPawns) != 0) return true;
-        if ((Attacks.Knight[kingSq] & enemyKnights) != 0) return true;
-        if ((Attacks.King[kingSq] & enemyKing) != 0) return true;
-        if ((Magic.BishopAttacks(kingSq, occ) & enemyBQ) != 0) return true;
-        if ((Magic.RookAttacks(kingSq, occ) & enemyRQ) != 0) return true;
+    private static GameOutcome PlayGame(
+        string enginePath, string engineArgs, int ourHashMB,
+        string stockfishPath, int stockfishHashMB,
+        MatchMode mode, int depth, int moveTimeMs,
+        int clockBaseMs, int clockIncrementMs,
+        int moveCap, bool engineAWhite)
+    {
+        var outcome = new GameOutcome
+        {
+            WhiteName = engineAWhite ? "My Engine" : "Stockfish",
+            BlackName = engineAWhite ? "Stockfish" : "My Engine",
+        };
 
+        using var engineA = new UciEngine(enginePath, engineArgs);
+        using var engineB = new UciEngine(stockfishPath, null);
+
+        engineA.Uci();
+        engineA.IsReadySync();
+        engineA.SetOption("Hash", ourHashMB.ToString());
+        engineA.SetOption("Threads", "1");
+        engineA.SetOption("Move Overhead", "50");
+
+        engineB.Uci();
+        engineB.IsReadySync();
+        engineB.SetOption("Hash", stockfishHashMB.ToString());
+
+        outcome.WhiteName = engineAWhite
+            ? (engineA.EngineName.Length > 0 ? engineA.EngineName : "My Engine")
+            : (engineB.EngineName.Length > 0 ? engineB.EngineName : "Stockfish");
+        outcome.BlackName = engineAWhite
+            ? (engineB.EngineName.Length > 0 ? engineB.EngineName : "Stockfish")
+            : (engineA.EngineName.Length > 0 ? engineA.EngineName : "My Engine");
+
+        Position pos = Fen.Parse(Fen.Initial);
+        int whiteClockMs = clockBaseMs;
+        int blackClockMs = clockBaseMs;
+
+        // Honor color swap: pick which engine actually plays White / Black.
+        UciEngine whiteEngine = engineAWhite ? engineA : engineB;
+        UciEngine blackEngine = engineAWhite ? engineB : engineA;
+
+        var repetition = new Dictionary<ulong, int>();
+        RecordRepetition(repetition, pos);
+
+        for (int ply = 0; ply < moveCap * 2; ply++)
+        {
+            bool whiteToMove = pos.WhiteToMove;
+            UciEngine engine = whiteToMove ? whiteEngine : blackEngine;
+            bool movingIsEngineA = ReferenceEquals(engine, engineA);
+
+            int myClock = whiteToMove ? whiteClockMs : blackClockMs;
+            int opponentClock = whiteToMove ? blackClockMs : whiteClockMs;
+
+            DateTime t0 = DateTime.Now;
+            string bestmoveLine;
+            try
+            {
+                bestmoveLine = engine.Go(Fen.Write(pos),
+                    depth: mode == MatchMode.FixedDepth ? depth : null,
+                    movetime: mode == MatchMode.MoveTime ? moveTimeMs : null,
+                    wtime: mode == MatchMode.Clock ? myClock : null,
+                    btime: mode == MatchMode.Clock ? opponentClock : null,
+                    winc: mode == MatchMode.Clock ? clockIncrementMs : null,
+                    binc: mode == MatchMode.Clock ? clockIncrementMs : null);
+            }
+            catch (Exception ex)
+            {
+                // Engine failed to respond (timeout/crash) — opponent wins.
+                string result = whiteToMove ? "0-1" : "1-0";
+                RecordFinish(outcome, result, pos, ply, $"engine error: {ex.Message}");
+                return outcome;
+            }
+
+            int elapsedMs = (int)(DateTime.Now - t0).TotalMilliseconds;
+
+            string[] parts = bestmoveLine.Split(' ');
+            string moveUci = parts[0];
+
+            Move move;
+            if (!Move.TryFromUci(moveUci, pos, out move))
+            {
+                string result = whiteToMove ? "0-1" : "1-0";
+                RecordFinish(outcome, result, pos, ply, "illegal move");
+                return outcome;
+            }
+
+            outcome.Moves.Add(moveUci);
+            pos.MakeMove(move);
+
+            // Record repetition for the new position (before terminal check).
+            RecordRepetition(repetition, pos);
+
+            // Clock bookkeeping (actual elapsed time).
+            if (mode == MatchMode.Clock)
+            {
+                if (whiteToMove)
+                {
+                    whiteClockMs = Math.Max(0, whiteClockMs - elapsedMs + clockIncrementMs);
+                    if (whiteClockMs <= 0 && clockIncrementMs == 0)
+                    {
+                        RecordFinish(outcome, "0-1", pos, ply, "white flagged");
+                        return outcome;
+                    }
+                }
+                else
+                {
+                    blackClockMs = Math.Max(0, blackClockMs - elapsedMs + clockIncrementMs);
+                    if (blackClockMs <= 0 && clockIncrementMs == 0)
+                    {
+                        RecordFinish(outcome, "1-0", pos, ply, "black flagged");
+                        return outcome;
+                    }
+                }
+            }
+
+            // Adjudication.
+            string? terminal = CheckTerminal(pos, repetition);
+            if (terminal is not null)
+            {
+                RecordFinish(outcome, terminal, pos, ply, null);
+                return outcome;
+            }
+        }
+
+        RecordFinish(outcome, "1/2-1/2", pos, moveCap * 2, "move cap");
+        return outcome;
+    }
+
+    private static string? CheckTerminal(Position pos, Dictionary<ulong, int> repetition)
+    {
+        Span<Move> legal = stackalloc Move[256];
+        int n = LegalMoveGenerator.Generate(pos, legal);
+
+        if (n == 0)
+        {
+            bool inCheck = Legality.IsInCheck(pos);
+            return inCheck ? (pos.WhiteToMove ? "0-1" : "1-0") : "1/2-1/2";
+        }
+
+        if (pos.HalfmoveClock >= 100) return "1/2-1/2";
+
+        if (IsInsufficientMaterial(pos)) return "1/2-1/2";
+
+        ulong key = PolyglotHash.Compute(pos);
+        if (repetition.TryGetValue(key, out int count) && count >= 2) return "1/2-1/2";
+
+        return null;
+    }
+
+    private static void RecordRepetition(Dictionary<ulong, int> repetition, Position pos)
+    {
+        ulong key = PolyglotHash.Compute(pos);
+        repetition[key] = repetition.TryGetValue(key, out int c) ? c + 1 : 1;
+    }
+
+    private static bool IsInsufficientMaterial(Position pos)
+    {
+        int count = 0;
+        bool whiteBishop = false, whiteKnight = false;
+        bool blackBishop = false, blackKnight = false;
+
+        for (int p = 0; p < 12; p++)
+        {
+            count += BitOperations.PopCount(pos.Pieces[p]);
+            switch ((Piece)p)
+            {
+                case Piece.WhiteBishop: whiteBishop = true; break;
+                case Piece.WhiteKnight: whiteKnight = true; break;
+                case Piece.BlackBishop: blackBishop = true; break;
+                case Piece.BlackKnight: blackKnight = true; break;
+            }
+        }
+
+        if (count == 2) return true;
+        if (count == 3 && (whiteBishop ^ whiteKnight) && !blackBishop && !blackKnight) return true;
+        if (count == 3 && (blackBishop ^ blackKnight) && !whiteBishop && !whiteKnight) return true;
         return false;
     }
 
-    private sealed class GameResult
+    private static void RecordFinish(GameOutcome outcome, string result, Position pos, int ply, string? reason)
     {
-        public bool WhiteWin;
-        public bool BlackWin;
+        outcome.ResultString = result + (reason is not null ? $" ({reason})" : "");
+        outcome.Result = result;
+        outcome.FinalFen = Fen.Write(pos);
+        outcome.Reason = reason ?? "";
+        switch (result)
+        {
+            case "1-0": outcome.WhiteWin = true; break;
+            case "0-1": outcome.BlackWin = true; break;
+            default: outcome.Draw = true; break;
+        }
     }
 }

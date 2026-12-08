@@ -26,7 +26,8 @@ public struct UndoInfo
     public CastlingRights Castling;
     public int            EpSquare;
     public int            HalfmoveClock;
-    public Piece          Captured;      // Piece. Noe for non-captures
+    public Piece          Captured;      // Piece. None for non-captures
+    public ulong          Hash;          // position hash before the move
 }
 
 public sealed partial class Position
@@ -48,6 +49,7 @@ public sealed partial class Position
     public int EpSquare;        // -1 if none
     public int HalfmoveClock;
     public int FullmoveNumber;
+    public ulong Hash;          // Zobrist/Polyglot key of the position
 
     internal readonly UndoInfo[] _undoStack = new UndoInfo[1024];
     internal int _undoTop;

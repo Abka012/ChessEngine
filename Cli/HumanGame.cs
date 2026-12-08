@@ -11,6 +11,15 @@ internal static class HumanGame
         string? depthInput = Console.ReadLine();
         int depth = int.TryParse(depthInput, out int d) ? d : 3;
 
+        OpeningBook? book = null;
+        string? bookPath = OpeningBook.LoadDefault();
+        if (bookPath is not null)
+        {
+            book = new OpeningBook();
+            book.Load(bookPath);
+            Console.WriteLine($"Opening book: loaded {book.Count} entries from {bookPath}");
+        }
+
         string whiteName = humanIsWhite ? "You" : "My Engine";
         string blackName = humanIsWhite ? "My Engine" : "You";
 
@@ -97,7 +106,7 @@ internal static class HumanGame
             else
             {
                 Console.WriteLine("Engine thinking...");
-                Move engineMove = AlphaBetaSearch.BestMove(pos, depth);
+                Move engineMove = AlphaBetaSearch.BestMove(pos, depth, book);
                 Console.WriteLine($"Engine plays: {engineMove.ToUci()}");
 
                 uciMoves.Add(engineMove.ToUci());
