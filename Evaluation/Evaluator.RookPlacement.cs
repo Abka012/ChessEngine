@@ -1,5 +1,8 @@
 using System.Numerics;
 
+/// <summary>
+/// Rook placement evaluation: open files, semi-open files, and seventh rank.
+/// </summary>
 public static partial class Evaluator
 {
     private const int OpenFileMg = 20;
@@ -9,6 +12,12 @@ public static partial class Evaluator
     private const int SeventhRankMg = 20;
     private const int SeventhRankEg = 20;
 
+    /// <summary>
+    /// Add rook placement score for both sides (open files, semi-open files, seventh rank).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="mg">Middlegame score accumulator.</param>
+    /// <param name="eg">Endgame score accumulator.</param>
     internal static void AddRookPlacement(Position pos, ref int mg, ref int eg)
     {
         (int whiteMg, int whiteEg) = RookPlacementFor(pos, white: true);
@@ -18,6 +27,12 @@ public static partial class Evaluator
         eg += whiteEg - blackEg;
     }
 
+    /// <summary>
+    /// Compute rook placement score for one side (open/semi-open files, seventh rank).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="white">True for white, false for black.</param>
+    /// <returns>Middlegame and endgame rook placement scores.</returns>
     internal static (int Mg, int Eg) RookPlacementFor(Position pos, bool white)
     {
         ulong rooks = pos.Pieces[(int)(white ? Piece.WhiteRook : Piece.BlackRook)];

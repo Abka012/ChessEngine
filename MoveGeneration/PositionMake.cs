@@ -2,6 +2,12 @@ using System.Numerics;
 
 public sealed partial class Position
 {
+    /// <summary>
+    /// Apply a move to the position, updating bitboards, mailbox, castling rights,
+    /// en passant square, halfmove clock, fullmove number, and Polyglot hash.
+    /// The move must be legal (from <see cref="LegalMoveGenerator.Generate"/>).
+    /// </summary>
+    /// <param name="move">Move to apply.</param>
     public void MakeMove(Move move)
     {
         int from = move.From;
@@ -134,6 +140,11 @@ public sealed partial class Position
         AllOccupied = w | b;
     }
 
+    /// <summary>
+    /// Create a deep copy of the position, including the undo stack and hash.
+    /// Used by parallel root search (one clone per worker thread).
+    /// </summary>
+    /// <returns>A new independent copy of this position.</returns>
     public Position Clone()
     {
         var clone = new Position();
@@ -153,6 +164,11 @@ public sealed partial class Position
         return clone;
     }
 
+    /// <summary>
+    /// Undo a previously applied move, restoring the position to its prior state
+    /// (including Polyglot hash from the saved <see cref="UndoInfo"/>).
+    /// </summary>
+    /// <param name="move">Move to undo (must be the last move applied).</param>
     public void UnmakeMove(Move move)
     {
         int from = move.From;

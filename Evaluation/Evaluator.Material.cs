@@ -1,10 +1,21 @@
 using System.Numerics;
 
+/// <summary>
+/// Material values and piece-square tables (PST) for the tapered evaluation.
+/// Includes both middlegame and endgame values for each piece type.
+/// </summary>
 public static partial class Evaluator
 {
     private static readonly int[] MgValues = { 100, 320, 330, 500, 900, 0 };
     private static readonly int[] EgValues = { 120, 300, 320, 550, 950, 0 };
 
+    /// <summary>
+    /// Add material and piece-square table scores for all pieces on the board.
+    /// Scores are accumulated from White's perspective (positive = White ahead).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="mg">Middlegame score accumulator.</param>
+    /// <param name="eg">Endgame score accumulator.</param>
     private static void AddMaterialAndPst(Position pos, ref int mg, ref int eg)
     {
         for (int p = 0; p < 12; p++)

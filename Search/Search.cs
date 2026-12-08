@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Threading;
 
-public static class AlphaBetaSearch
+public static class Search
 {
     private const int Infinity = 1_000_000;
     private const int Mate = 990_000;          // scores near this are mates
@@ -26,7 +26,7 @@ public static class AlphaBetaSearch
     private static readonly int[][] Killers = new int[2][];
     private static readonly int[] History = new int[12 * 64]; // [piece][square]
 
-    static AlphaBetaSearch()
+    static Search()
     {
         Killers[0] = new int[1024];
         Killers[1] = new int[1024];
@@ -124,7 +124,7 @@ public static class AlphaBetaSearch
     /// <summary>
     /// Fixed-depth negamax search score for the side to move (no time limit).
     /// </summary>
-    public static int Search(Position pos, int depth)
+    public static int SearchPosition(Position pos, int depth)
     {
         var limits = SearchLimits.Depth(depth);
         return Think(pos, limits).Score;

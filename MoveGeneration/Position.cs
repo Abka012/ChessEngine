@@ -30,6 +30,10 @@ public struct UndoInfo
     public ulong          Hash;          // position hash before the move
 }
 
+/// <summary>
+/// Chess position: bitboards, mailbox, occupancy, castling rights, en passant square,
+/// halfmove clock, fullmove number, side to move, and Polyglot hash.
+/// </summary>
 public sealed partial class Position
 {
     // 12 bitboards, indexed by (int)Piece (0..11)

@@ -1,11 +1,20 @@
 using System;
 using System.Text;
 
+/// <summary>
+/// FEN (Forsyth-Edwards Notation) parsing and writing for chess positions.
+/// </summary>
 public static class Fen
 {
     public const string Initial  = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     public const string Kiwipete = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -";
 
+    /// <summary>
+    /// Parse a FEN string into a <see cref="Position"/>.
+    /// </summary>
+    /// <param name="fen">FEN string (at least 4 fields: placement, side, castling, EP).</param>
+    /// <returns>A position representing the FEN.</returns>
+    /// <exception cref="FormatException">If the FEN is malformed.</exception>
     public static Position Parse(string fen)
     {
         var pos = new Position();
@@ -77,6 +86,11 @@ public static class Fen
     };
 
     static int SquareFromName(string s) => (s[1] - '1') * 8 + (s[0] - 'a');   
+    /// <summary>
+    /// Write a <see cref="Position"/> to a FEN string.
+    /// </summary>
+    /// <param name="pos">Position to write.</param>
+    /// <returns>FEN string representation.</returns>
     public static string Write(Position pos)
     {
         var sb = new StringBuilder();

@@ -1,5 +1,10 @@
 using System.Numerics;
 
+/// <summary>
+/// Polyglot-format opening book. Loads a .bin file and probes it using the
+/// standard Polyglot Zobrist keys. Moves are decoded and verified against
+/// the position's legal move list.
+/// </summary>
 public sealed class OpeningBook
 {
     // Polyglot entry layout: key(u64) + move(u16) + weight(u16) + learn(u32) = 16 bytes.
@@ -23,10 +28,17 @@ public sealed class OpeningBook
 
     private bool _loaded;
 
+    /// <summary>Whether the book has been loaded (or load was attempted with a missing file).</summary>
     public bool IsLoaded => _loaded;
 
+    /// <summary>Number of book entries loaded.</summary>
     public int Count => _entries.Length;
 
+    /// <summary>
+    /// Load a Polyglot .bin opening book from the given path.
+    /// If the file does not exist, the book is left empty.
+    /// </summary>
+    /// <param name="path">Path to the .bin book file.</param>
     public void Load(string path)
     {
         if (!File.Exists(path))

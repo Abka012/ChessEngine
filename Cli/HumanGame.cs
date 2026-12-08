@@ -1,5 +1,12 @@
+/// <summary>
+/// Human vs engine interactive game mode. Prompts for color, depth, and moves.
+/// Displays the board and PGN after the game ends.
+/// </summary>
 internal static class HumanGame
 {
+    /// <summary>
+    /// Run an interactive game where a human plays against the engine.
+    /// </summary>
     public static void RunHumanVsEngine()
     {
         Console.Write("Play as (w)hite or (b)lack? ");
@@ -106,7 +113,7 @@ internal static class HumanGame
             else
             {
                 Console.WriteLine("Engine thinking...");
-                Move engineMove = AlphaBetaSearch.BestMove(pos, depth, book);
+                Move engineMove = Search.BestMove(pos, depth, book);
                 Console.WriteLine($"Engine plays: {engineMove.ToUci()}");
 
                 uciMoves.Add(engineMove.ToUci());

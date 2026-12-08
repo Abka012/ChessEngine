@@ -1,5 +1,9 @@
 using System.Numerics;
 
+/// <summary>
+/// King attack / initiative evaluation: zone control around the enemy king,
+/// castling bonus, pawn storm, and open file bonuses/penalties.
+/// </summary>
 public static partial class Evaluator
 {
     // ========================================================================
@@ -17,6 +21,12 @@ public static partial class Evaluator
     private const int OwnKingOpenFileMg = -30;
     private const int OwnKingOpenFileEg = -40;
 
+    /// <summary>
+    /// Add king attack score for both sides (zone control, castling bonus, pawn storm, open file).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="mg">Middlegame score accumulator.</param>
+    /// <param name="eg">Endgame score accumulator.</param>
     internal static void AddKingAttack(Position pos, ref int mg, ref int eg)
     {
         (int whiteMg, int whiteEg) = KingAttackFor(pos, white: true);
@@ -26,6 +36,13 @@ public static partial class Evaluator
         eg += whiteEg - blackEg;
     }
 
+    /// <summary>
+    /// Compute king attack score for one side (zone control around enemy king,
+    /// castling bonus, pawn storm, open file bonuses/penalties).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="white">True for white, false for black.</param>
+    /// <returns>Middlegame and endgame king attack scores.</returns>
     internal static (int Mg, int Eg) KingAttackFor(Position pos, bool white)
     {
         int us = white ? 0 : 1;

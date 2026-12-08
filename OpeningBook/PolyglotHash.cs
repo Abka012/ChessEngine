@@ -1,20 +1,17 @@
 using System.Numerics;
 
-// Standard Polyglot Zobrist table (781 entries), identical to the table used by
-// the reference polyglot implementation / python-chess.
-//
-// Layout:
-//   [0 .. 767]   piece-square keys: index = 64 * pieceIndex + square
-//                  pieceIndex = (kind * 2) + (color == White ? 0 : 1)
-//                  kind: 0=P,1=N,2=B,3=R,4=Q,5=K ; square: 0=a1 .. 63=h8
-//   [768]        white kingside castling
-//   [769]        white queenside castling
-//   [770]        black kingside castling
-//   [771]        black queenside castling
-//   [772 .. 779] en-passant file keys (indexed by file 0..7)
-//   [780]        side to move (white)
+/// <summary>
+/// Standard Polyglot Zobrist hash table (781 entries) used to compute position keys
+/// for opening book probing. Identical to the table used by the reference polyglot
+/// implementation / python-chess.
+/// </summary>
 public static class PolyglotHash
 {
+    /// <summary>
+    /// The 781-entry Polyglot Random64 table.
+    /// Layout: [0..767] piece-square keys, [768..771] castling keys, [772..779] EP file keys,
+    /// [780] side-to-move key.
+    /// </summary>
     internal static readonly ulong[] Table = new ulong[]
     {
         0x9D39247E33776D41UL, 0x2AF7398005AAA5C7UL, 0x44DB015024623547UL, 0x9C15F73E62A76AE2UL,

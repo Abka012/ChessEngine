@@ -1,3 +1,7 @@
+/// <summary>
+/// Engine-side UCI protocol loop. Reads UCI commands from stdin and writes
+/// responses to stdout. Used by GUIs and the match framework (via --uci).
+/// </summary>
 public static class UciLoop
 {
     private const string EngineName = "ChessEngine";
@@ -16,6 +20,11 @@ public static class UciLoop
     // the position is not in the book (book line ended), we fall back to search.
     private static OpeningBook? _book;
 
+    /// <summary>
+    /// Main UCI loop: reads commands from stdin until <c>quit</c> or EOF.
+    /// Handles <c>uci</c>, <c>isready</c>, <c>ucinewgame</c>, <c>setoption</c>,
+    /// <c>position</c>, <c>go</c>, <c>stop</c>, <c>quit</c>.
+    /// </summary>
     public static void Run()
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
@@ -71,7 +80,7 @@ public static class UciLoop
 
             case "ucinewgame":
                 WaitForSearch();
-                AlphaBetaSearch.Table.Clear();
+                Search.Table.Clear();
                 _position = Fen.Parse(Fen.Initial);
                 return true;
 
@@ -122,7 +131,7 @@ public static class UciLoop
         {
             case "Hash":
                 if (int.TryParse(value, out int mb))
-                    AlphaBetaSearch.SetHashMebibytes(mb);
+                    Search.SetHashMebibytes(mb);
                 break;
             case "Threads":
                 if (int.TryParse(value, out int t) && t > 0)
@@ -232,7 +241,7 @@ public static class UciLoop
         {
             try
             {
-                var result = AlphaBetaSearch.Think(_position, limits, r =>
+                var result = Search.Think(_position, limits, r =>
                 {
                     lock (_searchLock)
                     {

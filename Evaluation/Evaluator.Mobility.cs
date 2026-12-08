@@ -1,10 +1,20 @@
 using System.Numerics;
 
+/// <summary>
+/// Mobility evaluation: number of legal squares each piece can move to,
+/// with a bonus for forward (toward enemy) mobility.
+/// </summary>
 public static partial class Evaluator
 {
     private static readonly int[] MobilityMg = { 4, 3, 2, 1 }; // N, B, R, Q
     private static readonly int[] MobilityEg = { 4, 3, 2, 1 };
 
+    /// <summary>
+    /// Add mobility score for both sides (knights, bishops, rooks, queens).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="mg">Middlegame score accumulator.</param>
+    /// <param name="eg">Endgame score accumulator.</param>
     internal static void AddMobility(Position pos, ref int mg, ref int eg)
     {
         (int whiteMg, int whiteEg) = MobilityFor(pos, white: true);
@@ -14,6 +24,13 @@ public static partial class Evaluator
         eg += whiteEg - blackEg;
     }
 
+    /// <summary>
+    /// Compute mobility score for one side (knights, bishops, rooks, queens).
+    /// Forward mobility (on the enemy half) is weighted higher.
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="white">True for white, false for black.</param>
+    /// <returns>Middlegame and endgame mobility scores.</returns>
     internal static (int Mg, int Eg) MobilityFor(Position pos, bool white)
     {
         ulong own = white ? pos.WhiteOccupied : pos.BlackOccupied;

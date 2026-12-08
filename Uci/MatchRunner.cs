@@ -1,6 +1,9 @@
 using System.Numerics;
 using ChessEngine.Pgn;
 
+/// <summary>
+/// Result of a match: win/draw counts, score, Elo estimate, and confidence interval.
+/// </summary>
 public sealed class MatchResult
 {
     public string EngineAName = "";
@@ -46,6 +49,9 @@ public sealed class MatchResult
     }
 }
 
+/// <summary>
+/// Match time control mode: fixed depth, fixed move time, or clock-based.
+/// </summary>
 public enum MatchMode
 {
     FixedDepth,
@@ -53,6 +59,9 @@ public enum MatchMode
     Clock,
 }
 
+/// <summary>
+/// Configuration for a match against Stockfish (or another UCI engine).
+/// </summary>
 public sealed class MatchConfig
 {
     public MatchMode Mode { get; set; } = MatchMode.FixedDepth;
@@ -72,7 +81,14 @@ public sealed class MatchConfig
 
 public static class MatchRunner
 {
-    public static MatchResult Run(MatchConfig config)
+    /// <summary>
+/// Plays a match between our engine and Stockfish using the UCI protocol.
+/// Both engines are launched as subprocesses. Supports concurrent games,
+/// color swapping, adjudication, and Elo estimation.
+/// </summary>
+/// <param name="config">Match configuration.</param>
+/// <returns>Match result with wins, draws, score, and Elo estimate.</returns>
+public static MatchResult Run(MatchConfig config)
     {
         string stockfishPath = ResolveStockfish();
         string enginePath = ResolveEnginePath(config.EnginePath);

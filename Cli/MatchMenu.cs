@@ -1,5 +1,12 @@
+/// <summary>
+/// Interactive menu for configuring and running a match against Stockfish.
+/// Prompts for time control, number of games, color swapping, and concurrency.
+/// </summary>
 internal static class MatchMenu
 {
+    /// <summary>
+    /// Run the interactive match configuration menu and start the match.
+    /// </summary>
     public static void Run()
     {
         Console.WriteLine("\n=== Engine vs Stockfish Match ===");

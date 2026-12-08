@@ -13,7 +13,7 @@ public class SearchTests
         string before = Fen.Write(pos);
 
         // depth 0 -> Negamax immediately calls Quiescence
-        int score = AlphaBetaSearch.Search(pos, 0);
+        int score = Search.SearchPosition(pos, 0);
 
         Assert.Equal(expected, score);
         Assert.Equal(before, Fen.Write(pos));
@@ -30,7 +30,7 @@ public class SearchTests
         Position pos = Fen.Parse("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
         string before = Fen.Write(pos);
 
-        int score = AlphaBetaSearch.Search(pos, depth);
+        int score = Search.SearchPosition(pos, depth);
 
         Assert.Equal(expected, score);
         Assert.Equal(before, Fen.Write(pos));
@@ -43,7 +43,7 @@ public class SearchTests
         Position pos = Fen.Parse(Fen.Initial);
         string before = Fen.Write(pos);
 
-        AlphaBetaSearch.Search(pos, 3);
+        Search.SearchPosition(pos, 3);
 
         Assert.Equal(before, Fen.Write(pos));
         pos.Validate();
@@ -58,7 +58,7 @@ public class SearchTests
         string before = Fen.Write(pos);
 
         // Black to move — stalemate → score 0 (draw).
-        int score = AlphaBetaSearch.Search(pos, 3);
+        int score = Search.SearchPosition(pos, 3);
 
         Assert.Equal(0, score);
         Assert.Equal(before, Fen.Write(pos));
@@ -73,7 +73,7 @@ public class SearchTests
         Position pos = Fen.Parse("k7/8/K7/1Q6/8/8/8/8 w - - 0 1");
         string before = Fen.Write(pos);
 
-        int score = AlphaBetaSearch.Search(pos, 1);
+        int score = Search.SearchPosition(pos, 1);
 
         // Mate score is near +Mate (990_000) from the winning side's perspective.
         Assert.True(score > 900_000, $"Expected mate score, got {score}");
@@ -85,7 +85,7 @@ public class SearchTests
     public void Search_MateIn1_BestMoveIsMate()
     {
         Position pos = Fen.Parse("k7/8/K7/1Q6/8/8/8/8 w - - 0 1");
-        var result = AlphaBetaSearch.Think(pos, new SearchLimits { MaxDepth = 1 });
+        var result = Search.Think(pos, new SearchLimits { MaxDepth = 1 });
 
         // Both Qa7# (b5a7) and Qb7# (b5b7) are checkmate; accept either.
         Assert.True(result.BestMove.ToUci() is "b5a7" or "b5b7",

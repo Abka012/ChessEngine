@@ -2,6 +2,10 @@ using System.Diagnostics;
 using System.Text;
 using System.Threading;
 
+/// <summary>
+/// Manages a UCI child process (Stockfish or our own engine).
+/// Sends UCI commands and parses responses (bestmove, info, readyok, uciok).
+/// </summary>
 public sealed class UciEngine : IDisposable
 {
     private readonly Process _process;
@@ -114,6 +118,9 @@ public sealed class UciEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Send the <c>uci</c> command and wait for <c>uciok</c>. Populates <see cref="EngineName"/>.
+    /// </summary>
     public void Uci()
     {
         IsReady = false;
@@ -121,6 +128,9 @@ public sealed class UciEngine : IDisposable
         WaitForLine(l => l == "uciok", TimeSpan.FromSeconds(10));
     }
 
+    /// <summary>
+    /// Send <c>isready</c> and wait for <c>readyok</c>.
+    /// </summary>
     public void IsReadySync()
     {
         IsReady = false;
@@ -143,11 +153,29 @@ public sealed class UciEngine : IDisposable
         _process.Dispose();
     }
 
+    /// <summary>
+    /// Send a <c>setoption</c> command to the engine.
+    /// </summary>
+    /// <param name="name">Option name.</param>
+    /// <param name="value">Option value.</param>
     public void SetOption(string name, string value)
     {
         Send($"setoption name {name} value {value}");
     }
 
+    /// <summary>
+    /// Send <c>position</c> and <c>go</c> commands, then wait for <c>bestmove</c>.
+    /// </summary>
+    /// <param name="positionFen">FEN of the position to search from.</param>
+    /// <param name="wtime">White's remaining clock (ms), or null.</param>
+    /// <param name="btime">Black's remaining clock (ms), or null.</param>
+    /// <param name="winc">White's increment (ms), or null.</param>
+    /// <param name="binc">Black's increment (ms), or null.</param>
+    /// <param name="depth">Fixed depth, or null.</param>
+    /// <param name="nodes">Fixed node count, or null.</param>
+    /// <param name="movetime">Fixed time per move (ms), or null.</param>
+    /// <param name="cancellationToken">Token to cancel the wait.</param>
+    /// <returns>The bestmove UCI string from the engine.</returns>
     public string Go(string positionFen, int? wtime = null, int? btime = null,
         int? winc = null, int? binc = null, int? depth = null, int? nodes = null,
         int? movetime = null, CancellationToken cancellationToken = default)

@@ -12,6 +12,13 @@ public static partial class Evaluator
     private const int OutpostAdvancedMg = 10;
     private const int OutpostAdvancedEg = 15;
 
+    /// <summary>
+    /// Add outpost score for both sides (knights on pawn-protected, enemy-pawn-safe squares,
+    /// with extra bonus for advanced outposts near the enemy king).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="mg">Middlegame score accumulator.</param>
+    /// <param name="eg">Endgame score accumulator.</param>
     internal static void AddOutposts(Position pos, ref int mg, ref int eg)
     {
         (int whiteMg, int whiteEg) = OutpostsFor(pos, white: true);
@@ -21,6 +28,12 @@ public static partial class Evaluator
         eg += whiteEg - blackEg;
     }
 
+    /// <summary>
+    /// Compute outpost score for one side (knights on outpost squares).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="white">True for white, false for black.</param>
+    /// <returns>Middlegame and endgame outpost scores.</returns>
     internal static (int Mg, int Eg) OutpostsFor(Position pos, bool white)
     {
         ulong ownPawns = pos.Pieces[(int)(white ? Piece.WhitePawn : Piece.BlackPawn)];

@@ -16,6 +16,13 @@ public static partial class Evaluator
     ///                                           -(LVA - MVD), capped at piece value
     ///   - Not attacked, or adequately defended: 0
     /// </summary>
+    /// <summary>
+    /// Add piece safety score for both sides. Penalizes pieces that are attacked
+    /// by enemy pieces worth more than their defenders ("hanging" pieces).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="mg">Middlegame score accumulator.</param>
+    /// <param name="eg">Endgame score accumulator.</param>
     internal static void AddPieceSafety(Position pos, ref int mg, ref int eg)
     {
         (int whiteMg, int whiteEg) = PieceSafetyScore(pos, white: true);

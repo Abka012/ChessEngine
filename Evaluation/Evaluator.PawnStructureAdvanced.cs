@@ -1,5 +1,8 @@
 using System.Numerics;
 
+/// <summary>
+/// Advanced pawn structure evaluation: king shield, holes near the king, and backward pawns.
+/// </summary>
 public static partial class Evaluator
 {
     // ========================================================================
@@ -13,6 +16,13 @@ public static partial class Evaluator
     private const int KingInOpenMg = -40;
     private const int KingInOpenEg = -60;
 
+    /// <summary>
+    /// Add king shield score for both sides (missing shield pawns, advanced shield pawns,
+    /// uncastled king in the open).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="mg">Middlegame score accumulator.</param>
+    /// <param name="eg">Endgame score accumulator.</param>
     internal static void AddKingShield(Position pos, ref int mg, ref int eg)
     {
         (int whiteMg, int whiteEg) = KingShieldFor(pos, white: true);
@@ -22,6 +32,12 @@ public static partial class Evaluator
         eg += whiteEg - blackEg;
     }
 
+    /// <summary>
+    /// Compute king shield score for one side.
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="white">True for white, false for black.</param>
+    /// <returns>Middlegame and endgame shield scores.</returns>
     internal static (int Mg, int Eg) KingShieldFor(Position pos, bool white)
     {
         ulong kingBB = pos.Pieces[(int)(white ? Piece.WhiteKing : Piece.BlackKing)];
@@ -87,6 +103,12 @@ public static partial class Evaluator
     private const int HoleMg = -15;
     private const int HoleEg = -20;
 
+    /// <summary>
+    /// Add hole score for both sides (squares near the king not controlled by any own pawn).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="mg">Middlegame score accumulator.</param>
+    /// <param name="eg">Endgame score accumulator.</param>
     internal static void AddHoles(Position pos, ref int mg, ref int eg)
     {
         (int whiteMg, int whiteEg) = HolesFor(pos, white: true);
@@ -96,6 +118,12 @@ public static partial class Evaluator
         eg += whiteEg - blackEg;
     }
 
+    /// <summary>
+    /// Compute hole score for one side (squares near the king not controlled by any own pawn).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="white">True for white, false for black.</param>
+    /// <returns>Middlegame and endgame hole scores.</returns>
     internal static (int Mg, int Eg) HolesFor(Position pos, bool white)
     {
         ulong kingBB = pos.Pieces[(int)(white ? Piece.WhiteKing : Piece.BlackKing)];
@@ -174,6 +202,12 @@ public static partial class Evaluator
     private const int BackwardMg = -10;
     private const int BackwardEg = -15;
 
+    /// <summary>
+    /// Add backward pawn score for both sides (pawns that cannot advance safely and are not defended).
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="mg">Middlegame score accumulator.</param>
+    /// <param name="eg">Endgame score accumulator.</param>
     internal static void AddBackwardPawns(Position pos, ref int mg, ref int eg)
     {
         (int whiteMg, int whiteEg) = BackwardPawnsFor(pos, white: true);
@@ -183,6 +217,12 @@ public static partial class Evaluator
         eg += whiteEg - blackEg;
     }
 
+    /// <summary>
+    /// Compute backward pawn score for one side.
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="white">True for white, false for black.</param>
+    /// <returns>Middlegame and endgame backward pawn scores.</returns>
     internal static (int Mg, int Eg) BackwardPawnsFor(Position pos, bool white)
     {
         ulong ownPawns = pos.Pieces[(int)(white ? Piece.WhitePawn : Piece.BlackPawn)];

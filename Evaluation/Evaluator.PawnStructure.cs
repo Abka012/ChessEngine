@@ -1,5 +1,8 @@
 using System.Numerics;
 
+/// <summary>
+/// Pawn structure evaluation: doubled pawns, isolated pawns, and passed pawns.
+/// </summary>
 public static partial class Evaluator
 {
     private const int DoubledMg = -10;
@@ -19,6 +22,12 @@ public static partial class Evaluator
         eg += whiteEg - blackEg;
     }
 
+    /// <summary>
+    /// Evaluate pawn structure for one side: doubled, isolated, and passed pawns.
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <param name="white">True for white, false for black.</param>
+    /// <returns>Middlegame and endgame scores for the given side.</returns>
     internal static (int Mg, int Eg) PawnStructureFor(Position pos, bool white)
     {
         ulong pawns = pos.Pieces[(int)(white ? Piece.WhitePawn : Piece.BlackPawn)];

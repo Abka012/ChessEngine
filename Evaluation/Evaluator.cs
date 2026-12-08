@@ -1,9 +1,20 @@
 using System.Numerics;
 
+/// <summary>
+/// Tapered evaluation with separate middlegame (mg) and endgame (eg) scores,
+/// blended by game phase. Score is returned from the side-to-move's perspective.
+/// </summary>
 public static partial class Evaluator
 {
+    /// <summary>Maximum phase value (all non-pawn pieces present).</summary>
     internal const int MaxPhase = 24;
 
+    /// <summary>
+    /// Evaluate the position from the side-to-move's perspective.
+    /// Positive score favors the side to move.
+    /// </summary>
+    /// <param name="pos">Position to evaluate.</param>
+    /// <returns>Centipawn score from the side-to-move's perspective.</returns>
     public static int Evaluate(Position pos)
     {
         int mg = 0;
@@ -28,6 +39,12 @@ public static partial class Evaluator
         return pos.WhiteToMove ? score : -score;
     }
 
+    /// <summary>
+    /// Compute the game phase (0 = endgame, MaxPhase = middlegame).
+    /// Based on the number and type of non-pawn pieces on the board.
+    /// </summary>
+    /// <param name="pos">Position to compute phase for.</param>
+    /// <returns>Phase value clamped to [0, MaxPhase].</returns>
     internal static int ComputePhase(Position pos)
     {
         int phase = 0;

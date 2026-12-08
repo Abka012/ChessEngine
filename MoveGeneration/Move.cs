@@ -19,6 +19,10 @@ public enum MoveFlag : byte
     PromoCaptureQueen    = 15,
 }
 
+/// <summary>
+/// A chess move encoded as a 16-bit value: from-square (6 bits), to-square (6 bits),
+/// flag (4 bits: quiet/castle/capture/en-passant/promotion).
+/// </summary>
 public readonly struct Move : IEquatable<Move>
 {
     private readonly ushort _value;
@@ -44,7 +48,11 @@ public readonly struct Move : IEquatable<Move>
     public string SquareName(int sq) =>
     $"{(char)('a' + (sq & 7))}{(char)('1' + (sq >> 3))}";
 
-public string ToUci()
+    /// <summary>
+    /// Convert the move to UCI notation (e.g. "e2e4", "e7e8q").
+    /// </summary>
+    /// <returns>UCI move string.</returns>
+    public string ToUci()
 {
     var sb = new StringBuilder();
     sb.Append(SquareName(From));
@@ -65,7 +73,15 @@ public string ToUci()
     return sb.ToString();
 }
 
-public static Move FromUci(string uci, Position pos)
+    /// <summary>
+    /// Parse a UCI move string (e.g. "e2e4", "e7e8q") into a <see cref="Move"/>,
+    /// validated against the position's legal moves.
+    /// </summary>
+    /// <param name="uci">UCI move string.</param>
+    /// <param name="pos">Position to validate against.</param>
+    /// <returns>The corresponding legal move.</param>
+    /// <exception cref="FormatException">If the UCI string is invalid.</exception>
+    public static Move FromUci(string uci, Position pos)
 {
     if (uci.Length < 4)
         throw new FormatException($"Invalid UCI move: {uci}");
@@ -101,7 +117,15 @@ public static Move FromUci(string uci, Position pos)
     return new Move(from, to, flag);
 }
 
-public static bool TryFromUci(string uci, Position pos, out Move move)
+    /// <summary>
+    /// Try to parse a UCI move string into a <see cref="Move"/>, validated against
+    /// the position's legal moves. Returns false if the string is invalid or illegal.
+    /// </summary>
+    /// <param name="uci">UCI move string.</param>
+    /// <param name="pos">Position to validate against.</param>
+    /// <param name="move">Output move on success.</param>
+    /// <returns>True if the move was parsed and is legal.</returns>
+    public static bool TryFromUci(string uci, Position pos, out Move move)
 {
     move = default;
 

@@ -13,6 +13,12 @@ public sealed class GoParameters
     public int? BincMs;
     public int? Movestogo;
 
+    /// <summary>
+    /// Parse a UCI <c>go</c> command string into parameters.
+    /// </summary>
+    /// <param name="args">The <c>go</c> command arguments (everything after "go ").</param>
+    /// <param name="parameters">Output parameters on success.</param>
+    /// <returns>True if parsing succeeded.</returns>
     public static bool TryParse(string args, [NotNullWhen(true)] out GoParameters? parameters)
     {
         parameters = new GoParameters();

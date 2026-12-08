@@ -136,6 +136,6 @@ public sealed class BotLoop
         }
 
         // Search
-        return AlphaBetaSearch.BestMove(pos, _searchDepth, _book);
+        return Search.BestMove(pos, _searchDepth, _book);
     }
 }
