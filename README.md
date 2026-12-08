@@ -96,16 +96,24 @@ CHESS_ENGINE_STOCKFISH=/path/to/stockfish dotnet run --project chess-engine.cspr
 
 ### `CHESS_ENGINE_BOOK` — opening book path
 
-If your `book.bin` is in the root of this directory set:
+Download a Polyglot `.bin` opening book from
+https://github.com/ChrisWhittington/polyglot-books and place the `.bin`
+file in the **root of this directory** (renamed to `book.bin`):
 
-```env
-CHESS_ENGINE_BOOK=/path/to/book
+```bash
+cp ~/Downloads/<book>.bin ./book.bin
 ```
 
-Or use a relative path if running from the project directory:
+Then set the path in `.env` (relative path works when running from the project root):
 
 ```env
 CHESS_ENGINE_BOOK=./book.bin
+```
+
+Or use an absolute path:
+
+```env
+CHESS_ENGINE_BOOK=/path/to/book.bin
 ```
 
 The engine probes the book at the root position before searching. If the
@@ -202,7 +210,7 @@ dotnet test ChessEngine.slnx
 | Variable | Purpose | Default |
 |---|---|---|
 | `CHESS_ENGINE_STOCKFISH` | Path to Stockfish binary | `~/.local/opt/stockfish/` (auto-discover) |
-| `CHESS_ENGINE_BOOK` | Path to Polyglot `.bin` opening book | None (book disabled) |
+| `CHESS_ENGINE_BOOK` | Path to Polyglot `.bin` opening book (from https://github.com/ChrisWhittington/polyglot-books) | None (book disabled) |
 | `CHESS_ENGINE_TBS` | Path to Syzygy tablebase directory | `tablebases/` |
 | `LICHESS_TOKEN` | Lichess bot API token | None (Lichess disabled) |
 
