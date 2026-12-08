@@ -1,3 +1,6 @@
 # Build output
 bin/
 obj/
+
+# Environment variables
+.env

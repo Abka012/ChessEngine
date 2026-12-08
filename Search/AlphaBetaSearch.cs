@@ -1,17 +1,57 @@
-using System.Numerics;
-
 public static class AlphaBetaSearch
 {
     private const int Infinity = 1_000_000;
 
-    private static readonly int[] PieceValues =
-    {
-        100, 320, 330, 500, 900, 0,   // white: pawn, knight, bishop, rook, queen, king
-        100, 320, 330, 500, 900, 0,   // black: pawn, knight, bishop, rook, queen, king
-    };
-
     public static int Search(Position pos, int depth)
         => Negamax(pos, -Infinity, Infinity, depth);
+
+    /// <summary>
+    /// Picks the best move for the side to move.
+    /// Probes the opening book first; falls back to a fixed-depth search.
+    /// </summary>
+    public static Move BestMove(Position pos, int depth, OpeningBook? book = null)
+    {
+        // Opening book takes priority.
+        if (book is not null)
+        {
+            var probe = book.Probe(pos);
+            if (probe.HasValue)
+                return probe.Value.move;
+        }
+
+        Span<Move> moves = stackalloc Move[256];
+        int n = LegalMoveGenerator.Generate(pos, moves);
+
+        if (n == 0)
+            return default;
+
+        Move bestMove = moves[0];
+        int bestScore = -Infinity;
+        int alpha = -Infinity;
+        int beta = Infinity;
+
+        for (int i = 0; i < n; i++)
+        {
+            Move move = moves[i];
+
+            pos.MakeMove(move);
+
+            int score = -Negamax(pos, -beta, -alpha, depth - 1);
+
+            pos.UnmakeMove(move);
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestMove = move;
+
+                if (score > alpha)
+                    alpha = score;
+            }
+        }
+
+        return bestMove;
+    }
 
     private static int Negamax(Position pos, int alpha, int beta, int depthLeft)
     {
@@ -50,7 +90,7 @@ public static class AlphaBetaSearch
 
     private static int Quiescence(Position pos, int alpha, int beta)
     {
-        int standPat = Evaluate(pos);
+        int standPat = Evaluator.Evaluate(pos);
 
         // Stand pat
         if (standPat >= beta)
@@ -92,17 +132,4 @@ public static class AlphaBetaSearch
         return bestValue;
     }
 
-    // Returns the position evaluation in centipawns from the side-to-move's perspective.
-    private static int Evaluate(Position pos)
-    {
-        int score = 0;
-
-        for (int p = 0; p < 12; p++)
-        {
-            int count = BitOperations.PopCount(pos.Pieces[p]);
-            score += (p < 6 ? 1 : -1) * PieceValues[p] * count;
-        }
-
-        return pos.WhiteToMove ? score : -score;
-    }
 }

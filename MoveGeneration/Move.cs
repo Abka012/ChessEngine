@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 
 public enum MoveFlag : byte
 {
@@ -40,7 +41,76 @@ public readonly struct Move : IEquatable<Move>
     /// 0=Knight, 1=Bishop, 2=Rook, 3=Queen. Only valid when IsPromotion.
     public int PromotionPieceIndex => (int)Flag & 0b0011;
 
-    public bool Equals(Move other) => _value == other._value;
+    public string SquareName(int sq) =>
+    $"{(char)('a' + (sq & 7))}{(char)('1' + (sq >> 3))}";
+
+public string ToUci()
+{
+    var sb = new StringBuilder();
+    sb.Append(SquareName(From));
+    sb.Append(SquareName(To));
+
+    if (IsPromotion)
+    {
+        char promo = PromotionPieceIndex switch
+        {
+            0 => 'n',
+            1 => 'b',
+            2 => 'r',
+            _ => 'q',
+        };
+        sb.Append(promo);
+    }
+
+    return sb.ToString();
+}
+
+public static Move FromUci(string uci, Position pos)
+{
+    if (uci.Length < 4)
+        throw new FormatException($"Invalid UCI move: {uci}");
+
+    int from = SquareIndex(uci[0], uci[1]);
+    int to = SquareIndex(uci[2], uci[3]);
+
+    MoveFlag flag = MoveFlag.Quiet;
+
+    // Check if capture
+    if (pos.Squares[to] != Piece.None)
+        flag = MoveFlag.Capture;
+
+    if (uci.Length >= 5)
+    {
+        char promo = uci[4];
+        bool white = pos.WhiteToMove;
+        int colorOffset = white ? 0 : 6;
+        Piece promoPiece = promo switch
+        {
+            'n' => (Piece)(colorOffset + 1),
+            'b' => (Piece)(colorOffset + 2),
+            'r' => (Piece)(colorOffset + 3),
+            'q' => (Piece)(colorOffset + 4),
+            _ => throw new FormatException($"Invalid promotion piece: {promo}"),
+        };
+
+        flag = flag == MoveFlag.Capture
+            ? (MoveFlag)(12 + (promoPiece - (Piece)(colorOffset + 1))) // PromoCaptureKnight..Queen
+            : (MoveFlag)(8 + (promoPiece - (Piece)(colorOffset + 1))); // PromoteKnight..Queen
+    }
+
+    return new Move(from, to, flag);
+}
+
+private static int SquareIndex(char fileChar, char rankChar)
+{
+    int file = fileChar - 'a';
+    int rank = rankChar - '1';
+    if (file < 0 || file > 7 || rank < 0 || rank > 7)
+        throw new FormatException($"Invalid square: {fileChar}{rankChar}");
+    return rank * 8 + file;
+}
+
+public bool Equals(Move other) => _value == other._value;
     public override bool Equals(object? o) => o is Move m && Equals(m);
     public override int GetHashCode() => _value;
     public static bool operator ==(Move a, Move b) => a._value == b._value;
