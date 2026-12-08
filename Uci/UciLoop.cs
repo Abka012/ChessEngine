@@ -11,11 +11,10 @@ public static class UciLoop
     private static Task? _searchTask;
     private static readonly object _searchLock = new();
 
-    // Opening book for variety in the opening phase (so we don't play the same
-    // first moves every game). Loaded from CHESS_ENGINE_BOOK or ./book.bin.
+    // Opening book for variety (so we don't play the same first moves every game).
+    // Loaded from CHESS_ENGINE_BOOK or ./book.bin. Probed on every go call — when
+    // the position is not in the book (book line ended), we fall back to search.
     private static OpeningBook? _book;
-    private static int _pliesSinceNewGame;
-    private const int MaxBookPlies = 12;
 
     public static void Run()
     {
@@ -74,7 +73,6 @@ public static class UciLoop
                 WaitForSearch();
                 AlphaBetaSearch.Table.Clear();
                 _position = Fen.Parse(Fen.Initial);
-                _pliesSinceNewGame = 0;
                 return true;
 
             case "stop":
@@ -195,11 +193,12 @@ public static class UciLoop
         int myIncMs = _position.WhiteToMove ? (gp.WincMs ?? 0) : (gp.BincMs ?? 0);
         int opponentIncMs = _position.WhiteToMove ? (gp.BincMs ?? 0) : (gp.WincMs ?? 0);
 
-        // Opening book: play a weighted-random book move for the first N plies so
-        // we don't repeat the same opening every game. Falls back to search when
-        // the book has no entry or we're past the opening phase.
-        _pliesSinceNewGame++;
-        if (_book is not null && _pliesSinceNewGame <= MaxBookPlies)
+        // Opening book: play a weighted-random book move when the position is in
+        // the book. Falls back to search when the book has no entry (book line
+        // ended). This applies for the whole game, not just the opening, so we can
+        // play full book lines (London, Queen's Gambit, etc.) and different games
+        // pick different book moves thanks to weighted random selection.
+        if (_book is not null)
         {
             var probe = _book.Probe(_position);
             if (probe is { } p)

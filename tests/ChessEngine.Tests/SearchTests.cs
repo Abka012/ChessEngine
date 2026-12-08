@@ -3,10 +3,10 @@ namespace ChessEngine.Tests;
 public class SearchTests
 {
     [Theory]
-    [InlineData("q3k3/8/8/8/8/8/8/R3K3 w - - 0 1", 557)]
-    [InlineData("4k3/3p4/8/8/8/8/8/3QK3 w - - 0 1", 844)]
-    [InlineData("k7/4P3/8/8/8/8/8/4K3 w - - 0 1", 953)]
-    [InlineData("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1", -115)]
+    [InlineData("q3k3/8/8/8/8/8/8/R3K3 w - - 0 1", 751)]
+    [InlineData("4k3/3p4/8/8/8/8/8/3QK3 w - - 0 1", 865)]
+    [InlineData("k7/4P3/8/8/8/8/8/4K3 w - - 0 1", 1000)]
+    [InlineData("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1", -155)]
     public void Quiescence_ReturnsExpectedScore(string fen, int expected)
     {
         Position pos = Fen.Parse(fen);
@@ -21,10 +21,10 @@ public class SearchTests
     }
 
     [Theory]
-    [InlineData(1, 145)]
-    [InlineData(2, 115)]
-    [InlineData(3, 145)]
-    [InlineData(4, 115)]
+    [InlineData(1, 140)]
+    [InlineData(2, 195)]
+    [InlineData(3, 220)]
+    [InlineData(4, 155)]
     public void Search_ReturnsExpectedScoreAtDepth(int depth, int expected)
     {
         Position pos = Fen.Parse("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");

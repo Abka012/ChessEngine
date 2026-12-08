@@ -1,0 +1,247 @@
+using System.Numerics;
+
+public static partial class Evaluator
+{
+    // ========================================================================
+    // King Shield — pawns in front of the castled king
+    // ========================================================================
+
+    private const int ShieldMissingMg = -20;
+    private const int ShieldMissingEg = -25;
+    private const int ShieldAdvancedMg = -8;
+    private const int ShieldAdvancedEg = -12;
+    private const int KingInOpenMg = -40;
+    private const int KingInOpenEg = -60;
+
+    internal static void AddKingShield(Position pos, ref int mg, ref int eg)
+    {
+        (int whiteMg, int whiteEg) = KingShieldFor(pos, white: true);
+        (int blackMg, int blackEg) = KingShieldFor(pos, white: false);
+
+        mg += whiteMg - blackMg;
+        eg += whiteEg - blackEg;
+    }
+
+    internal static (int Mg, int Eg) KingShieldFor(Position pos, bool white)
+    {
+        ulong kingBB = pos.Pieces[(int)(white ? Piece.WhiteKing : Piece.BlackKing)];
+        if (kingBB == 0)
+            return (0, 0);
+
+        int kingSq = BitOperations.TrailingZeroCount(kingBB);
+        int kingFile = kingSq & 7;
+        int kingRank = kingSq >> 3;
+
+        // Shield rank is the pawn starting rank: rank 2 (index 1) for white, rank 7 (index 6) for black.
+        int shieldRank = white ? 1 : 6;
+
+        int mg = 0;
+        int eg = 0;
+
+        bool kingCastled = (white && kingSq is 6 or 2) || (!white && kingSq is 62 or 58);
+
+        // If the king has moved off its starting square but did not castle, it is in the open.
+        bool kingMovedNotCastled = (white && kingRank == 0 && kingFile != 4 && !kingCastled) ||
+                                   (!white && kingRank == 7 && kingFile != 4 && !kingCastled);
+
+        if (kingMovedNotCastled)
+        {
+            mg += KingInOpenMg;
+            eg += KingInOpenEg;
+        }
+
+        // Evaluate the 3 shield squares in front of the king.
+        ulong ownPawns = pos.Pieces[(int)(white ? Piece.WhitePawn : Piece.BlackPawn)];
+
+        for (int f = Math.Max(0, kingFile - 1); f <= Math.Min(7, kingFile + 1); f++)
+        {
+            int shieldSq = shieldRank * 8 + f;
+            ulong shieldBB = 1UL << shieldSq;
+
+            bool hasShieldPawn = (ownPawns & shieldBB) != 0;
+
+            if (!hasShieldPawn)
+            {
+                // Missing shield pawn — king is exposed.
+                if (kingCastled)
+                {
+                    mg += ShieldMissingMg;
+                    eg += ShieldMissingEg;
+                }
+            }
+            else if (shieldRank != (white ? 1 : 6))
+            {
+                // Shield pawn has advanced from its starting square — weakened shield.
+                mg += ShieldAdvancedMg;
+                eg += ShieldAdvancedEg;
+            }
+        }
+
+        return (mg, eg);
+    }
+
+    // ========================================================================
+    // Holes — squares near the king not controlled by any own pawn
+    // ========================================================================
+
+    private const int HoleMg = -15;
+    private const int HoleEg = -20;
+
+    internal static void AddHoles(Position pos, ref int mg, ref int eg)
+    {
+        (int whiteMg, int whiteEg) = HolesFor(pos, white: true);
+        (int blackMg, int blackEg) = HolesFor(pos, white: false);
+
+        mg += whiteMg - blackMg;
+        eg += whiteEg - blackEg;
+    }
+
+    internal static (int Mg, int Eg) HolesFor(Position pos, bool white)
+    {
+        ulong kingBB = pos.Pieces[(int)(white ? Piece.WhiteKing : Piece.BlackKing)];
+        if (kingBB == 0)
+            return (0, 0);
+
+        int kingSq = BitOperations.TrailingZeroCount(kingBB);
+        int kingFile = kingSq & 7;
+        int kingRank = kingSq >> 3;
+
+        ulong ownPawns = pos.Pieces[(int)(white ? Piece.WhitePawn : Piece.BlackPawn)];
+
+        // Pawn attack table: squares that a pawn on `sq` attacks.
+        // For finding holes, we invert: which pawns attack square `target`?
+        // A white pawn on `defenderSq` attacks `target` if target is one rank ahead
+        // and one file left/right.
+        int mg = 0;
+        int eg = 0;
+
+        // Check a 5x5 zone around the king (clamped to board).
+        for (int df = -2; df <= 2; df++)
+        {
+            int f = kingFile + df;
+            if (f < 0 || f > 7) continue;
+
+            for (int dr = -2; dr <= 2; dr++)
+            {
+                int r = kingRank + dr;
+                if (r < 0 || r > 7) continue;
+
+                // Only consider squares on the player's side of the board.
+                if (white && r > 3) continue;   // white's side: ranks 0-3
+                if (!white && r < 4) continue;  // black's side: ranks 4-7
+
+                int targetSq = r * 8 + f;
+
+                // Is the target attacked by any own pawn?
+                bool pawnControls = PawnAttacksSquare(ownPawns, white, targetSq);
+
+                if (!pawnControls)
+                {
+                    mg += HoleMg;
+                    eg += HoleEg;
+                }
+            }
+        }
+
+        return (mg, eg);
+    }
+
+    private static bool PawnAttacksSquare(ulong ownPawns, bool white, int targetSq)
+    {
+        int targetFile = targetSq & 7;
+        int targetRank = targetSq >> 3;
+
+        // Squares from which a pawn attacks targetSq:
+        // White pawn attacks from one rank BEHIND, one file LEFT or RIGHT.
+        int defenderRank = white ? targetRank - 1 : targetRank + 1;
+        if (defenderRank < 0 || defenderRank > 7) return false;
+
+        int[] defenderFiles = { targetFile - 1, targetFile + 1 };
+        foreach (int df in defenderFiles)
+        {
+            if (df < 0 || df > 7) continue;
+            int defenderSq = defenderRank * 8 + df;
+            if ((ownPawns & (1UL << defenderSq)) != 0) return true;
+        }
+
+        return false;
+    }
+
+    // ========================================================================
+    // Backward pawns — pawns that cannot advance safely and are not defended
+    // ========================================================================
+
+    private const int BackwardMg = -10;
+    private const int BackwardEg = -15;
+
+    internal static void AddBackwardPawns(Position pos, ref int mg, ref int eg)
+    {
+        (int whiteMg, int whiteEg) = BackwardPawnsFor(pos, white: true);
+        (int blackMg, int blackEg) = BackwardPawnsFor(pos, white: false);
+
+        mg += whiteMg - blackMg;
+        eg += whiteEg - blackEg;
+    }
+
+    internal static (int Mg, int Eg) BackwardPawnsFor(Position pos, bool white)
+    {
+        ulong ownPawns = pos.Pieces[(int)(white ? Piece.WhitePawn : Piece.BlackPawn)];
+        ulong enemyPawns = pos.Pieces[(int)(white ? Piece.BlackPawn : Piece.WhitePawn)];
+
+        int mg = 0;
+        int eg = 0;
+
+        ulong bb = ownPawns;
+        while (bb != 0)
+        {
+            int sq = BitOperations.TrailingZeroCount(bb);
+            bb &= bb - 1;
+
+            int file = sq & 7;
+            int rank = sq >> 3;
+
+            // Only pawns on their own half can be backward.
+            if (white && rank > 3) continue;
+            if (!white && rank < 4) continue;
+
+            // Is there a friendly pawn on an adjacent file on the same or higher rank?
+            bool hasFriendlyPawnAhead = false;
+            for (int df = -1; df <= 1; df += 2)
+            {
+                int f = file + df;
+                if (f < 0 || f > 7) continue;
+
+                // Check all ranks from this pawn's rank up to the promotion rank.
+                int r = rank;
+                int rEnd = white ? 6 : 1;
+                int rStep = white ? 1 : -1;
+                while (white ? r <= rEnd : r >= rEnd)
+                {
+                    int adjSq = r * 8 + f;
+                    if ((ownPawns & (1UL << adjSq)) != 0)
+                    {
+                        hasFriendlyPawnAhead = true;
+                        break;
+                    }
+                    r += rStep;
+                }
+                if (hasFriendlyPawnAhead) break;
+            }
+            if (hasFriendlyPawnAhead) continue;
+
+            // Is this square attacked by an enemy pawn (can be captured)?
+            bool enemyAttacks = PawnAttacksSquare(enemyPawns, !white, sq);
+            if (!enemyAttacks) continue;
+
+            // Can any friendly pawn defend this square?
+            bool friendlyDefends = PawnAttacksSquare(ownPawns, white, sq);
+            if (friendlyDefends) continue;
+
+            // Backward pawn found.
+            mg += BackwardMg;
+            eg += BackwardEg;
+        }
+
+        return (mg, eg);
+    }
+}

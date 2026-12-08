@@ -15,6 +15,12 @@ public static partial class Evaluator
         AddPawnStructure(pos, ref mg, ref eg);
         AddRookPlacement(pos, ref mg, ref eg);
         AddKingSafety(pos, ref mg, ref eg);
+        AddPieceSafety(pos, ref mg, ref eg);
+        AddKingShield(pos, ref mg, ref eg);
+        AddHoles(pos, ref mg, ref eg);
+        AddBackwardPawns(pos, ref mg, ref eg);
+        AddKingAttack(pos, ref mg, ref eg);
+        AddOutposts(pos, ref mg, ref eg);
 
         int phase = ComputePhase(pos);
         int score = (mg * phase + eg * (MaxPhase - phase)) / MaxPhase;
