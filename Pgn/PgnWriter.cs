@@ -30,7 +30,12 @@ public static class PgnWriter
 
         foreach (string uci in uciMoves)
         {
-            Move move = Move.FromUci(uci, pos);
+            if (!Move.TryFromUci(uci, pos, out Move move))
+            {
+                sanMoves.Add("?");
+                break;
+            }
+
             string san = MoveToSan(pos, move);
             sanMoves.Add(san);
 
@@ -79,6 +84,11 @@ public static class PgnWriter
         bool isCapture = move.IsCapture || pos.Squares[move.To] != Piece.None;
         string capture = isCapture ? "x" : "";
 
+        // Pawn captures need the source file disambiguator (e.g. exd5)
+        string pawnCaptureFile = pieceLetter == "" && isCapture
+            ? SquareName(move.From)[0].ToString()
+            : "";
+
         // Destination
         string dest = SquareName(move.To);
 
@@ -113,10 +123,10 @@ public static class PgnWriter
         if (!isLegal)
             return "?";
 
-        // Check / checkmate
+        // Check / checkmate — evaluate on the position AFTER the move, so that
+        // LegalMoveGenerator generates the opponent's escape moves (not ours).
         pos.MakeMove(move);
         bool gaveCheck = IsInCheck(pos);
-        pos.UnmakeMove(move);
 
         string check = "";
         if (gaveCheck)
@@ -127,10 +137,12 @@ public static class PgnWriter
             check = hasLegal ? "+" : "#";
         }
 
+        pos.UnmakeMove(move);
+
         // Disambiguation: if another piece of the same type can reach the same square
         string disambiguation = ComputeDisambiguation(pos, move);
 
-        return $"{pieceLetter}{disambiguation}{capture}{dest}{promo}{check}";
+        return $"{pieceLetter}{disambiguation}{pawnCaptureFile}{capture}{dest}{promo}{check}";
     }
 
     static string ComputeDisambiguation(Position pos, Move move)
@@ -143,13 +155,16 @@ public static class PgnWriter
             return "";
 
         bool white = moving < Piece.BlackPawn;
-        ulong ownPieces = white ? pos.WhiteOccupied : pos.BlackOccupied;
 
         Span<Move> legal = stackalloc Move[256];
         int n = LegalMoveGenerator.Generate(pos, legal);
 
-        int sameFile = 0;
-        int sameRank = 0;
+        int fromFile = move.From & 7;
+        int fromRank = move.From >> 3;
+
+        bool sameFile = false;
+        bool sameRank = false;
+        bool anyOther = false;
 
         for (int i = 0; i < n; i++)
         {
@@ -164,24 +179,23 @@ public static class PgnWriter
             if (otherKind != kind)
                 continue;
 
-            if (legal[i].To == move.To)
-            {
-                int otherFile = legal[i].From & 7;
-                int otherRank = legal[i].From >> 3;
+            if (legal[i].To != move.To)
+                continue;
 
-                if (otherFile == (move.From & 7)) sameFile++;
-                if (otherRank == (move.From >> 3)) sameRank++;
-            }
+            anyOther = true;
+            if ((legal[i].From & 7) == fromFile) sameFile = true;
+            if ((legal[i].From >> 3) == fromRank) sameRank = true;
         }
 
-        if (sameFile > 0 && sameRank > 0)
-            return SquareName(move.From);
-        if (sameFile > 0)
-            return $"{(char)('a' + (move.From & 7))}";
-        if (sameRank > 0)
-            return (move.From >> 3 + 1).ToString();
+        if (!anyOther)
+            return "";
 
-        return "";
+        // FIDE disambiguation (matches python-chess):
+        if (sameFile && sameRank)
+            return SquareName(move.From);          // full square (rare/defensive)
+        if (sameFile)
+            return $"{(char)('1' + fromRank)}";    // rank only: another piece shares the file
+        return $"{(char)('a' + fromFile)}";        // file only (default)
     }
 
     static bool IsInCheck(Position pos)

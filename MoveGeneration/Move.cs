@@ -101,6 +101,62 @@ public static Move FromUci(string uci, Position pos)
     return new Move(from, to, flag);
 }
 
+public static bool TryFromUci(string uci, Position pos, out Move move)
+{
+    move = default;
+
+    if (uci.Length < 4)
+        return false;
+
+    int from;
+    int to;
+    try
+    {
+        from = SquareIndex(uci[0], uci[1]);
+        to = SquareIndex(uci[2], uci[3]);
+    }
+    catch (FormatException)
+    {
+        return false;
+    }
+
+    Span<Move> legal = stackalloc Move[256];
+    int n = LegalMoveGenerator.Generate(pos, legal);
+
+    for (int i = 0; i < n; i++)
+    {
+        if (legal[i].From != from || legal[i].To != to)
+            continue;
+
+        if (uci.Length >= 5)
+        {
+            if (!legal[i].IsPromotion)
+                continue;
+            if (legal[i].PromotionPieceIndex != PromotionPieceIndexOf(uci[4], pos.WhiteToMove))
+                continue;
+        }
+
+        move = legal[i];
+        return true;
+    }
+
+    return false;
+}
+
+private static int PromotionPieceIndexOf(char promo, bool white)
+{
+    int colorOffset = white ? 0 : 6;
+    Piece promoPiece = promo switch
+    {
+        'n' => (Piece)(colorOffset + 1),
+        'b' => (Piece)(colorOffset + 2),
+        'r' => (Piece)(colorOffset + 3),
+        'q' => (Piece)(colorOffset + 4),
+        _ => Piece.None,
+    };
+    return promoPiece == Piece.None ? -1 : (int)promoPiece - colorOffset - 1;
+}
+
 private static int SquareIndex(char fileChar, char rankChar)
 {
     int file = fileChar - 'a';

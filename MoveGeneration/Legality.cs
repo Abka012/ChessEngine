@@ -150,5 +150,29 @@ public static class Legality
             }
         return tbl;
     }
+
+    public static bool IsInCheck(Position pos)
+    {
+        bool white = pos.WhiteToMove;
+        int kingSq = BitOperations.TrailingZeroCount(
+            pos.Pieces[(int)(white ? Piece.WhiteKing : Piece.BlackKing)]);
+        int enemyColor = white ? 1 : 0;
+
+        ulong occ = pos.AllOccupied;
+
+        ulong enemyPawns = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhitePawn : Piece.BlackPawn)];
+        ulong enemyKnights = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteKnight : Piece.BlackKnight)];
+        ulong enemyBQ = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteBishop : Piece.BlackBishop)]
+                       | pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteQueen : Piece.BlackQueen)];
+        ulong enemyRQ = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteRook : Piece.BlackRook)]
+                       | pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteQueen : Piece.BlackQueen)];
+        ulong enemyKing = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteKing : Piece.BlackKing)];
+
+        return (Attacks.Pawn[1 - enemyColor, kingSq] & enemyPawns) != 0
+            || (Attacks.Knight[kingSq] & enemyKnights) != 0
+            || (Attacks.King[kingSq] & enemyKing) != 0
+            || (Magic.BishopAttacks(kingSq, occ) & enemyBQ) != 0
+            || (Magic.RookAttacks(kingSq, occ) & enemyRQ) != 0;
+    }
 }    
     

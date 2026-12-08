@@ -1,0 +1,133 @@
+internal static class HumanGame
+{
+    public static void RunHumanVsEngine()
+    {
+        Console.Write("Play as (w)hite or (b)lack? ");
+        string? colorInput = Console.ReadLine();
+        bool humanIsWhite = string.Equals(colorInput, "w", StringComparison.OrdinalIgnoreCase)
+                           || string.IsNullOrWhiteSpace(colorInput);
+
+        Console.Write("Engine search depth (default 3): ");
+        string? depthInput = Console.ReadLine();
+        int depth = int.TryParse(depthInput, out int d) ? d : 3;
+
+        string whiteName = humanIsWhite ? "You" : "My Engine";
+        string blackName = humanIsWhite ? "My Engine" : "You";
+
+        Position pos = Fen.Parse(Fen.Initial);
+        var uciMoves = new List<string>();
+
+        for (int ply = 0; ply < 300; ply++)
+        {
+            Console.WriteLine(PositionPrinter.Render(pos));
+
+            bool humanToMove = pos.WhiteToMove == humanIsWhite;
+
+            if (humanToMove)
+            {
+                Console.Write("Your move (UCI, e.g. e2e4) or 'quit': ");
+                string? input = Console.ReadLine();
+                if (input == null)
+                {
+                    Console.WriteLine("Input ended. Game abandoned.");
+                    return;
+                }
+                if (string.Equals(input, "quit", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine("Game abandoned.");
+                    return;
+                }
+
+                Move move;
+                try
+                {
+                    move = Move.FromUci(input, pos);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Invalid move: {ex.Message}");
+                    ply--;
+                    continue;
+                }
+
+                Span<Move> legal = stackalloc Move[256];
+                int n = LegalMoveGenerator.Generate(pos, legal);
+                bool found = false;
+                for (int i = 0; i < n; i++)
+                {
+                    if (legal[i].From == move.From && legal[i].To == move.To &&
+                        (!move.IsPromotion || legal[i].PromotionPieceIndex == move.PromotionPieceIndex))
+                    {
+                        move = legal[i];
+                        found = true;
+                        break;
+                    }
+                }
+
+                if (!found)
+                {
+                    Console.WriteLine("Illegal move. Try again.");
+                    ply--;
+                    continue;
+                }
+
+                uciMoves.Add(move.ToUci());
+
+                pos.MakeMove(move);
+                pos.Validate();
+
+                Span<Move> next = stackalloc Move[256];
+                int nextN = LegalMoveGenerator.Generate(pos, next);
+                if (nextN == 0)
+                {
+                    Console.WriteLine(PositionPrinter.Render(pos));
+                    bool inCheck = GameOutcome.IsInCheck(pos);
+                    string result = GameOutcome.Result(pos, inCheck);
+
+                    Console.WriteLine(inCheck ? "Checkmate!" : "Stalemate!");
+                    Console.WriteLine($"Result: {result} ({GameOutcome.FromPlayerPerspective(result, humanIsWhite)})");
+
+                    var record = new GameRecord(
+                        whiteName, blackName,
+                        result, uciMoves, Fen.Write(pos));
+                    GameRecordPrinter.Print(record);
+                    return;
+                }
+            }
+            else
+            {
+                Console.WriteLine("Engine thinking...");
+                Move engineMove = AlphaBetaSearch.BestMove(pos, depth);
+                Console.WriteLine($"Engine plays: {engineMove.ToUci()}");
+
+                uciMoves.Add(engineMove.ToUci());
+
+                pos.MakeMove(engineMove);
+                pos.Validate();
+
+                Span<Move> next = stackalloc Move[256];
+                int nextN = LegalMoveGenerator.Generate(pos, next);
+                if (nextN == 0)
+                {
+                    Console.WriteLine(PositionPrinter.Render(pos));
+                    bool inCheck = GameOutcome.IsInCheck(pos);
+                    string result = GameOutcome.Result(pos, inCheck);
+
+                    Console.WriteLine(inCheck ? "Checkmate!" : "Stalemate!");
+                    Console.WriteLine($"Result: {result} ({GameOutcome.FromPlayerPerspective(result, humanIsWhite)})");
+
+                    var record = new GameRecord(
+                        whiteName, blackName,
+                        result, uciMoves, Fen.Write(pos));
+                    GameRecordPrinter.Print(record);
+                    return;
+                }
+            }
+        }
+
+        Console.WriteLine("Move cap reached — draw.");
+        var drawRecord = new GameRecord(
+            whiteName, blackName, "1/2-1/2", uciMoves, Fen.Write(pos));
+        GameRecordPrinter.Print(drawRecord);
+    }
+}
