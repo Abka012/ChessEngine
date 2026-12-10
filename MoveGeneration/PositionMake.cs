@@ -27,6 +27,10 @@ public sealed partial class Position
             ? (whiteMoving ? to - 8 : to + 8)
             : -1;
 
+        // The EP file is only part of the Polyglot key when a capture is actually
+        // available, so compute the old contribution before changing the board.
+        ulong oldEpKey = PolyglotHash.EnPassantKey(this, oldEp, whiteMoving);
+
         ulong h = Hash;
 
         // moving piece: from -> to
@@ -75,10 +79,6 @@ public sealed partial class Position
         int newRights = (int)(Castling & CastlingRightsMask[from] & CastlingRightsMask[to]);
         h ^= CastlingContrib(oldRights) ^ CastlingContrib(newRights);
 
-        // en passant file
-        if (oldEp >= 0) h ^= TableRef(772 + (oldEp & 7));
-        if (newEp >= 0) h ^= TableRef(772 + (newEp & 7));
-
         // side to move flips
         h ^= TableRef(780);
 
@@ -91,8 +91,6 @@ public sealed partial class Position
             Captured      = captured,
             Hash          = Hash,
         };
-
-        Hash = h;
 
         // 2. Update castling rights based on from/to squares
         Castling &= CastlingRightsMask[from] & CastlingRightsMask[to];
@@ -126,6 +124,13 @@ public sealed partial class Position
         // 7. Side / fullmove — the flip is the last thing we touch
         if (!whiteMoving) FullmoveNumber++;
         WhiteToMove = !whiteMoving;
+
+        // 8. En-passant hash contribution for the new position. The old and new
+        // contributions are conditional on an available capture, so the
+        // incremental key stays identical to PolyglotHash.Compute.
+        ulong newEpKey = PolyglotHash.EnPassantKey(this, newEp, WhiteToMove);
+        h ^= oldEpKey ^ newEpKey;
+        Hash = h;
 
         RebuildOccupancy();
     }
@@ -225,6 +230,43 @@ public sealed partial class Position
 
         Hash = u.Hash;
         RebuildOccupancy();
+    }
+
+    /// <summary>
+    /// Apply a null move (pass the turn) for null-move pruning. The board does
+    /// not change; the en-passant square is cleared, the side flips, and the
+    /// halfmove clock advances. Must be paired with <see cref="UnmakeNullMove"/>.
+    /// </summary>
+    public void MakeNullMove()
+    {
+        _undoStack[_undoTop++] = new UndoInfo
+        {
+            Castling = Castling,
+            EpSquare = EpSquare,
+            HalfmoveClock = HalfmoveClock,
+            Captured = Piece.None,
+            Hash = Hash,
+        };
+
+        ulong h = Hash;
+        h ^= PolyglotHash.EnPassantKey(this, EpSquare, WhiteToMove);
+        h ^= PolyglotHash.SideToMoveKey;
+
+        EpSquare = -1;
+        HalfmoveClock++;
+        WhiteToMove = !WhiteToMove;
+        Hash = h;
+    }
+
+    /// <summary>Undo a null move applied by <see cref="MakeNullMove"/>.</summary>
+    public void UnmakeNullMove()
+    {
+        UndoInfo u = _undoStack[--_undoTop];
+        WhiteToMove = !WhiteToMove;
+        Castling = u.Castling;
+        EpSquare = u.EpSquare;
+        HalfmoveClock = u.HalfmoveClock;
+        Hash = u.Hash;
     }
 
     private static int PieceIndex(Piece p)

@@ -220,6 +220,35 @@ public static class PolyglotHash
     private const int EnPassantFileBase = 772;
     private const int SideToMoveIndex = 780;
 
+    /// <summary>Polyglot side-to-move key (XORed when the side to move changes).</summary>
+    internal static ulong SideToMoveKey => Table[SideToMoveIndex];
+
+    /// <summary>
+    /// Polyglot en-passant contribution for a position. The EP file is only part
+    /// of the key when a pawn of the side to move can actually capture on the EP
+    /// square. This mirrors the reference Polyglot implementation and must be kept
+    /// in sync with the incremental updates in <see cref="Position.MakeMove"/>.
+    /// </summary>
+    internal static ulong EnPassantKey(Position pos, int epSquare, bool whiteToMove)
+    {
+        if (epSquare < 0)
+            return 0;
+
+        int epFile = epSquare & 7;
+        int epRank = epSquare >> 3;
+        int captureRank = whiteToMove ? epRank - 1 : epRank + 1;
+        if (captureRank < 0 || captureRank > 7)
+            return 0;
+
+        Piece capturingPawn = whiteToMove ? Piece.WhitePawn : Piece.BlackPawn;
+        if (epFile > 0 && pos.Squares[captureRank * 8 + (epFile - 1)] == capturingPawn)
+            return Table[EnPassantFileBase + epFile];
+        if (epFile < 7 && pos.Squares[captureRank * 8 + (epFile + 1)] == capturingPawn)
+            return Table[EnPassantFileBase + epFile];
+
+        return 0;
+    }
+
     /// <summary>Compute the Polyglot key for a position.</summary>
     public static ulong Compute(Position pos)
     {
@@ -250,20 +279,7 @@ public static class PolyglotHash
             key ^= Table[CastleBlackQueenside];
 
         // En passant file — only when a pawn of the side to move can capture it.
-        if (pos.EpSquare >= 0)
-        {
-            int epFile = pos.EpSquare & 7;
-            int epRank = pos.EpSquare >> 3;
-            int captureRank = pos.WhiteToMove ? epRank - 1 : epRank + 1;
-            if (captureRank >= 0 && captureRank <= 7)
-            {
-                Piece capturingPawn = pos.WhiteToMove ? Piece.WhitePawn : Piece.BlackPawn;
-                if (epFile > 0 && pos.Squares[captureRank * 8 + (epFile - 1)] == capturingPawn)
-                    key ^= Table[EnPassantFileBase + epFile];
-                else if (epFile < 7 && pos.Squares[captureRank * 8 + (epFile + 1)] == capturingPawn)
-                    key ^= Table[EnPassantFileBase + epFile];
-            }
-        }
+        key ^= EnPassantKey(pos, pos.EpSquare, pos.WhiteToMove);
 
         if (pos.WhiteToMove)
             key ^= Table[SideToMoveIndex];

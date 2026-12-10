@@ -10,6 +10,10 @@ public static class LegalMoveGenerator
         int kingSq = BitOperations.TrailingZeroCount(
             pos.Pieces[(int)(us == 0 ? Piece.WhiteKing : Piece.BlackKing)]);
 
+        // No king on the board (invalid position) — no legal moves.
+        if (kingSq >= 64)
+            return 0;
+
         ulong kingDanger = Legality.ComputeKingDanger(pos, kingSq, them);
         ulong checkers = Legality.ComputeCheckers(pos, kingSq, them);
 
@@ -35,7 +39,7 @@ public static class LegalMoveGenerator
             checkMask = checkers | Legality.SquaresBetween[kingSq, checkerSq];
         }
 
-        n = GenPawnsLegal(pos, dest, n, us, checkMask, pinned, pinLines, kingSq, checkers);
+        n = GenPawnsLegal(pos, dest, n, us, checkMask, pinned, pinLines, kingSq);
         n = GenKnightsLegal(pos, dest, n, us, checkMask, pinned);
         n = GenSlidersLegal(pos, dest, n, us, checkMask, pinned, pinLines);
 
@@ -101,7 +105,7 @@ public static class LegalMoveGenerator
     }
 
     static int GenPawnsLegal(Position pos, System.Span<Move> dest, int n,
-                             int us, ulong checkMask, ulong pinned, Span<ulong> pinLines, int kingSq, ulong checkers)
+                             int us, ulong checkMask, ulong pinned, Span<ulong> pinLines, int kingSq)
     {
         bool white = us == 0;
         ulong pawns = pos.Pieces[(int)(white ? Piece.WhitePawn : Piece.BlackPawn)];
@@ -137,7 +141,7 @@ public static class LegalMoveGenerator
         // En passant — special legality check
         if (pos.EpSquare >= 0)
         {
-            n = GenEnPassant(pos, dest, n, us, kingSq, checkers);
+            n = GenEnPassant(pos, dest, n, us, kingSq);
         }
 
         return n;
@@ -174,7 +178,7 @@ public static class LegalMoveGenerator
     }
 
     static int GenEnPassant(Position pos, System.Span<Move> dest, int n,
-                            int us, int kingSq, ulong checkers)
+                            int us, int kingSq)
     {
         bool white = us == 0;
         int ep = pos.EpSquare;
@@ -187,39 +191,31 @@ public static class LegalMoveGenerator
         int dCapE = white ? -9 : +7;
         int dCapW = white ? -7 : +9;
 
-        if (capE != 0) n = TryEpMove(pos, dest, n, ep + dCapE, ep, us, kingSq, checkers);
-        if (capW != 0) n = TryEpMove(pos, dest, n, ep + dCapW, ep, us, kingSq, checkers);
+        if (capE != 0) n = TryEpMove(pos, dest, n, ep + dCapE, ep, us, kingSq);
+        if (capW != 0) n = TryEpMove(pos, dest, n, ep + dCapW, ep, us, kingSq);
         return n;
     }
 
     static int TryEpMove(Position pos, System.Span<Move> dest, int n,
-                         int from, int to, int us, int kingSq, ulong checkers)
+                         int from, int to, int us, int kingSq)
     {
         bool white = us == 0;
         int capturedPawnSq = white ? to - 8 : to + 8;
 
-        // If we're in single check, the ep capture is only legal when it removes
-        // the lone checker.  Double check was filtered out before we got here.
-        int numCheckers = BitOperations.PopCount(checkers);
-        if (numCheckers == 1 && (checkers & (1UL << capturedPawnSq)) == 0)
-            return n;
-
+        // Simulate the complete EP move, including removal of the captured pawn.
+        // EP is legal if it removes a checking pawn, blocks a slider check, or
+        // simply leaves the king safe; it is illegal if the two pawns vacate a
+        // line to the king.
         ulong simOcc = pos.AllOccupied
                      ^ (1UL << from)
                      ^ (1UL << to)
                      ^ (1UL << capturedPawnSq);
 
         int them = 1 - us;
-        ulong enemyRQ = pos.Pieces[(int)(them == 0 ? Piece.WhiteRook : Piece.BlackRook)]
-                      | pos.Pieces[(int)(them == 0 ? Piece.WhiteQueen : Piece.BlackQueen)];
-        ulong enemyBQ = pos.Pieces[(int)(them == 0 ? Piece.WhiteBishop : Piece.BlackBishop)]
-                      | pos.Pieces[(int)(them == 0 ? Piece.WhiteQueen : Piece.BlackQueen)];
+        ulong enemyPawns = pos.Pieces[(int)(them == 0 ? Piece.WhitePawn : Piece.BlackPawn)]
+                         & ~(1UL << capturedPawnSq);
 
-        bool kingAttacked =
-               (Magic.RookAttacks(kingSq, simOcc) & enemyRQ) != 0
-            || (Magic.BishopAttacks(kingSq, simOcc) & enemyBQ) != 0;
-
-        if (!kingAttacked)
+        if (!Legality.IsSquareAttacked(pos, kingSq, them, simOcc, enemyPawns))
             dest[n++] = new Move(from, to, MoveFlag.EnPassant);
         return n;
     }

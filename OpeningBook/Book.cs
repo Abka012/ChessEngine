@@ -1,9 +1,15 @@
 using System.Numerics;
 
+namespace ChessEngine.OpeningBook;
+
 /// <summary>
 /// Polyglot-format opening book. Loads a .bin file and probes it using the
 /// standard Polyglot Zobrist keys. Moves are decoded and verified against
 /// the position's legal move list.
+///
+/// Selection is coherent: within a game, the book follows a selected opening
+/// line as long as valid book moves remain. Weights are treated as selection
+/// frequencies, not centipawn evaluations.
 /// </summary>
 public sealed class OpeningBook
 {
@@ -28,11 +34,23 @@ public sealed class OpeningBook
 
     private bool _loaded;
 
+    // Optional seeded random for reproducible opening selection.
+    private readonly Random? _seededRandom;
+
     /// <summary>Whether the book has been loaded (or load was attempted with a missing file).</summary>
     public bool IsLoaded => _loaded;
 
     /// <summary>Number of book entries loaded.</summary>
     public int Count => _entries.Length;
+
+    /// <summary>
+    /// Creates an empty opening book.
+    /// </summary>
+    /// <param name="seed">Optional seed for reproducible random selection.</param>
+    public OpeningBook(int? seed = null)
+    {
+        _seededRandom = seed.HasValue ? new Random(seed.Value) : null;
+    }
 
     /// <summary>
     /// Load a Polyglot .bin opening book from the given path.
@@ -103,11 +121,7 @@ public sealed class OpeningBook
                 continue;
             string path = Path.IsPathRooted(raw) ? raw : Path.Combine(current, raw);
             if (File.Exists(path))
-            {
-                var book = new OpeningBook();
-                book.Load(path);
                 return path;
-            }
         }
 
         return null;
@@ -117,9 +131,22 @@ public sealed class OpeningBook
     /// Probes the book for a move from the given position.
     /// Returns null if no book entry exists, or the decoded legal move.
     /// </summary>
-    public (Move move, ulong key)? Probe(Position pos)
+    /// <param name="pos">Position to probe.</param>
+    /// <param name="options">Book selection options.</param>
+    /// <param name="openingHistory">Position keys already visited in this game/session (for duplicate avoidance).</param>
+    /// <param name="ply">Current ply (0 = first move of the game).</param>
+    public (Move move, ulong key)? Probe(
+        Position pos,
+        BookOptions? options = null,
+        IReadOnlyList<ulong>? openingHistory = null,
+        int ply = 0)
     {
-        if (!_loaded || _entries.Length == 0)
+        options ??= new BookOptions();
+
+        if (!options.Enabled || !_loaded || _entries.Length == 0)
+            return null;
+
+        if (ply >= options.MaxPly)
             return null;
 
         ulong key = PolyglotHash.Compute(pos);
@@ -148,19 +175,43 @@ public sealed class OpeningBook
         Span<Move> legal = stackalloc Move[256];
         int n = LegalMoveGenerator.Generate(pos, legal);
 
-        // Gather all entries with the same key (multiple book moves for one position).
-        var candidates = new List<(ushort move, ushort weight)>();
+        // Gather all legal entries with the same key (multiple book moves for one
+        // position). Weights are selection frequencies, not centipawn scores.
+        var candidates = new List<(Move move, ushort weight)>();
         int i = found;
         while (i >= 0 && _entries[i].Key == key)
         {
-            candidates.Add((_entries[i].Move, _entries[i].Weight));
+            AddIfLegal(candidates, _entries[i], pos, legal);
             i--;
         }
         i = found + 1;
         while (i < _entries.Length && _entries[i].Key == key)
         {
-            candidates.Add((_entries[i].Move, _entries[i].Weight));
+            AddIfLegal(candidates, _entries[i], pos, legal);
             i++;
+        }
+
+        if (candidates.Count == 0)
+            return null;
+
+        // Duplicate avoidance: prefer moves that lead to positions not yet visited.
+        if (options.AvoidDuplicates && openingHistory is not null)
+        {
+            var fresh = new List<(Move move, ushort weight)>();
+            foreach (var c in candidates)
+            {
+                Position next = pos.Clone();
+                next.MakeMove(c.move);
+                ulong nextKey = PolyglotHash.Compute(next);
+                bool visited = openingHistory.Contains(nextKey);
+                if (!visited)
+                    fresh.Add(c);
+            }
+
+            // If we have non-duplicate alternatives, use only those. Otherwise,
+            // allow duplicates rather than forcing a weak or arbitrary move.
+            if (fresh.Count > 0)
+                candidates = fresh;
         }
 
         int totalWeight = 0;
@@ -170,20 +221,88 @@ public sealed class OpeningBook
         if (totalWeight <= 0)
             return null;
 
-        int roll = Random.Shared.Next(totalWeight);
+        // Select using weighted selection with variety.
+        // VarietyLevel 0.0 = always highest weight; 1.0 = fully weighted random.
+        Move selected = SelectWeighted(candidates, totalWeight, options, _seededRandom ?? Random.Shared);
+
+        return (selected, key);
+    }
+
+    /// <summary>
+    /// Select a move from candidates using weighted selection with variety.
+    /// VarietyLevel 0.0 always picks the highest-weight move; 1.0 is fully
+    /// weighted random; intermediate values bias toward high weights.
+    /// </summary>
+    private static Move SelectWeighted(
+        List<(Move move, ushort weight)> candidates,
+        int totalWeight,
+        BookOptions options,
+        Random rng)
+    {
+        // Sort by weight descending so we can apply variety bias.
+        candidates.Sort((a, b) => b.weight.CompareTo(a.weight));
+
+        if (options.VarietyLevel <= 0.0)
+        {
+            // Deterministic: always highest weight.
+            return candidates[0].move;
+        }
+
+        if (options.VarietyLevel >= 1.0)
+        {
+            // Fully weighted random.
+            return WeightedRandom(candidates, totalWeight, rng);
+        }
+
+        // Intermediate: raise weights to a power based on variety.
+        // VarietyLevel 0.0 => exponent 1.0 (pure weight), 1.0 => exponent 0.0 (uniform)
+        double exponent = 1.0 - options.VarietyLevel;
+        double total = 0.0;
+        var adjusted = new double[candidates.Count];
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            adjusted[i] = Math.Pow(candidates[i].weight, exponent);
+            total += adjusted[i];
+        }
+
+        double roll = rng.NextDouble() * total;
+        double running = 0.0;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            running += adjusted[i];
+            if (roll < running)
+                return candidates[i].move;
+        }
+
+        return candidates[^1].move;
+    }
+
+    /// <summary>
+    /// Pure weighted random selection among candidates.
+    /// </summary>
+    private static Move WeightedRandom(
+        List<(Move move, ushort weight)> candidates,
+        int totalWeight,
+        Random rng)
+    {
+        int roll = rng.Next(totalWeight);
         int running = 0;
         foreach (var c in candidates)
         {
             running += c.weight;
             if (roll < running)
-            {
-                Move? move = DecodeMove(c.move, pos, legal);
-                if (move is not null)
-                    return (move.Value, key);
-            }
+                return c.move;
         }
 
-        return null;
+        return candidates[^1].move;
+    }
+
+    private static void AddIfLegal(List<(Move move, ushort weight)> candidates,
+                                   BookEntry entry, Position pos, Span<Move> legal)
+    {
+        Move? move = DecodeMove(entry.Move, pos, legal);
+        if (move is not null)
+            candidates.Add((move.Value, entry.Weight));
     }
 
     private static Move? DecodeMove(ushort encoded, Position pos, Span<Move> legal)

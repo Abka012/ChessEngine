@@ -12,6 +12,9 @@ public sealed class GoParameters
     public int? WincMs;
     public int? BincMs;
     public int? Movestogo;
+    public long? Nodes;
+    public int? Mate;
+    public bool Infinite;
 
     /// <summary>
     /// Parse a UCI <c>go</c> command string into parameters.
@@ -23,7 +26,7 @@ public sealed class GoParameters
     {
         parameters = new GoParameters();
 
-        var parts = args.Split(' ');
+        var parts = args.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         for (int i = 0; i < parts.Length; i++)
         {
             switch (parts[i])
@@ -56,13 +59,20 @@ public sealed class GoParameters
                     if (i + 1 < parts.Length && int.TryParse(parts[++i], out int movestogoValue))
                         parameters.Movestogo = movestogoValue;
                     break;
-                case "infinite":
-                case "ponder":
                 case "nodes":
+                    if (i + 1 < parts.Length && long.TryParse(parts[++i], out long nodesValue))
+                        parameters.Nodes = nodesValue;
+                    break;
                 case "mate":
-                    // Recognized but not acted on.
-                    if (i + 1 < parts.Length)
-                        i++;
+                    if (i + 1 < parts.Length && int.TryParse(parts[++i], out int mateValue))
+                        parameters.Mate = mateValue;
+                    break;
+                case "infinite":
+                    parameters.Infinite = true;
+                    break;
+                case "ponder":
+                    // Pondering is not implemented; the search still runs so the
+                    // GUI can read a bestmove after switching to normal search.
                     break;
             }
         }

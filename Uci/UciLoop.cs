@@ -1,8 +1,10 @@
+using ChessEngine.OpeningBook;
+
 /// <summary>
 /// Engine-side UCI protocol loop. Reads UCI commands from stdin and writes
 /// responses to stdout. Used by GUIs and the match framework (via --uci).
 /// </summary>
-public static class UciLoop
+public static partial class UciLoop
 {
     private const string EngineName = "ChessEngine";
     private const string EngineAuthor = "abka";
@@ -10,6 +12,10 @@ public static class UciLoop
     private static Position _position = Fen.Parse(Fen.Initial);
     private static int _threads = 1;
     private static int _moveOverheadMs = 50;
+
+    // Polyglot keys of the game so far (including the current position), used
+    // for repetition detection during search.
+    private static List<ulong> _gameHistory = new() { _position.Hash };
 
     private static CancellationTokenSource? _cts;
     private static Task? _searchTask;
@@ -19,6 +25,15 @@ public static class UciLoop
     // Loaded from CHESS_ENGINE_BOOK or ./book.bin. Probed on every go call — when
     // the position is not in the book (book line ended), we fall back to search.
     private static OpeningBook? _book;
+
+    // Book configuration options from UCI setoption.
+    private static bool _bookEnabled = true;
+    private static int _bookMaxPly = 30;
+    private static double _bookVariety = 0.3;
+    private static int? _bookSeed;
+
+    // Opening history for duplicate avoidance — position keys visited this session.
+    private static List<ulong> _openingHistory = new();
 
     /// <summary>
     /// Main UCI loop: reads commands from stdin until <c>quit</c> or EOF.
@@ -35,7 +50,7 @@ public static class UciLoop
         string? bookPath = OpeningBook.LoadDefault();
         if (bookPath is not null)
         {
-            _book = new OpeningBook();
+            _book = new OpeningBook(_bookSeed);
             _book.Load(bookPath);
         }
 
@@ -70,6 +85,10 @@ public static class UciLoop
                 Send("option name Hash type spin default 32 min 1 max 1024");
                 Send("option name Threads type spin default 1 min 1 max 128");
                 Send("option name Move Overhead type spin default 50 min 0 max 5000");
+                Send("option name Opening Book type check default true");
+                Send("option name Book Max Ply type spin default 30 min 0 max 100");
+                Send("option name Book Variety type spin default 3 min 0 max 10");
+                Send("option name Book Seed type spin default 0 min 0 max 1000000");
                 Send("uciok");
                 return true;
 
@@ -82,6 +101,8 @@ public static class UciLoop
                 WaitForSearch();
                 Search.Table.Clear();
                 _position = Fen.Parse(Fen.Initial);
+                _gameHistory = new List<ulong> { _position.Hash };
+                _openingHistory = new List<ulong> { _position.Hash };
                 return true;
 
             case "stop":
@@ -90,6 +111,7 @@ public static class UciLoop
 
             case "quit":
                 CancelSearch();
+                WaitForSearch();
                 return false;
 
             case "setoption":
@@ -113,18 +135,18 @@ public static class UciLoop
     private static void HandleSetOption(string cmd)
     {
         // Expected: setoption name <id> [value <value>]
-        string? name = null;
-        string? value = null;
-        var parts = cmd.Split(' ');
-        for (int i = 0; i < parts.Length - 1; i++)
-        {
-            if (parts[i] == "name")
-                name = parts[i + 1];
-            else if (parts[i] == "value")
-                value = parts[i + 1];
-        }
+        // Option names may contain spaces (e.g. "Move Overhead"), so parse the
+        // text between "name" and "value" rather than a single token.
+        const string optionPrefix = "setoption name ";
+        if (!cmd.StartsWith(optionPrefix, StringComparison.OrdinalIgnoreCase))
+            return;
 
-        if (name == null)
+        string rest = cmd[optionPrefix.Length..];
+        int valueIndex = rest.IndexOf(" value ", StringComparison.OrdinalIgnoreCase);
+        string name = (valueIndex >= 0 ? rest[..valueIndex] : rest).Trim();
+        string? value = valueIndex >= 0 ? rest[(valueIndex + " value ".Length)..].Trim() : null;
+
+        if (name.Length == 0)
             return;
 
         switch (name)
@@ -140,6 +162,21 @@ public static class UciLoop
             case "Move Overhead":
                 if (int.TryParse(value, out int o) && o >= 0)
                     _moveOverheadMs = o;
+                break;
+            case "Opening Book":
+                _bookEnabled = string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+                break;
+            case "Book Max Ply":
+                if (int.TryParse(value, out int mp) && mp >= 0)
+                    _bookMaxPly = mp;
+                break;
+            case "Book Variety":
+                if (int.TryParse(value, out int v) && v >= 0 && v <= 10)
+                    _bookVariety = v / 10.0;
+                break;
+            case "Book Seed":
+                if (int.TryParse(value, out int s) && s >= 0)
+                    _bookSeed = s;
                 break;
         }
     }
@@ -159,14 +196,17 @@ public static class UciLoop
         }
         else if (i < parts.Length && parts[i] == "fen")
         {
-            // fen <field1> <field2> <field3> <field4> [field5] [field6]
-            string fen;
-            int remaining = parts.Length - (i + 1);
-            int take = Math.Min(remaining, 6);
+            // fen <four to six FEN fields> [moves ...]
+            int take = 0;
+            while (take < 6 && i + 1 + take < parts.Length && parts[i + 1 + take] != "moves")
+                take++;
+
+            if (take < 4)
+                throw new FormatException("position fen needs at least four fields");
+
             var fenTokens = new string[take];
             Array.Copy(parts, i + 1, fenTokens, 0, take);
-            fen = string.Join(' ', fenTokens);
-            pos = Fen.Parse(fen);
+            pos = Fen.Parse(string.Join(' ', fenTokens));
             i += take + 1; // +1 for the "fen" token itself
         }
         else
@@ -174,20 +214,29 @@ public static class UciLoop
             pos = Fen.Parse(Fen.Initial);
         }
 
-        // Apply moves.
+        // Apply moves, remembering every position key for repetition detection.
+        var history = new List<ulong> { pos.Hash };
+        _openingHistory = new List<ulong> { pos.Hash };
         if (i < parts.Length && parts[i] == "moves")
         {
             i++;
             for (; i < parts.Length; i++)
             {
                 if (Move.TryFromUci(parts[i], pos, out Move move))
+                {
                     pos.MakeMove(move);
+                    history.Add(pos.Hash);
+                    _openingHistory.Add(pos.Hash);
+                }
                 else
+                {
                     break; // stop applying on illegal/unknown move
+                }
             }
         }
 
         _position = pos;
+        _gameHistory = history;
     }
 
     private static void HandleGo(string cmd)
@@ -207,16 +256,39 @@ public static class UciLoop
         // ended). This applies for the whole game, not just the opening, so we can
         // play full book lines (London, Queen's Gambit, etc.) and different games
         // pick different book moves thanks to weighted random selection.
-        if (_book is not null)
+        if (_book is not null && _bookEnabled)
         {
-            var probe = _book.Probe(_position);
+            var options = new BookOptions
+            {
+                Enabled = true,
+                MaxPly = _bookMaxPly,
+                VarietyLevel = _bookVariety,
+                WeightedSelection = true,
+                AvoidDuplicates = true,
+                Seed = _bookSeed,
+                HistoryScope = HistoryScope.Session,
+            };
+
+            int ply = _gameHistory.Count - 1;
+            var probe = _book.Probe(_position, options, _openingHistory, ply);
             if (probe is { } p)
             {
                 lock (_searchLock)
                 {
-                    SendInfo(new SearchResult { Depth = 0, Score = 0, Nodes = 1, Elapsed = TimeSpan.Zero, PrincipalVariation = p.move.ToUci() });
+                    SendInfo(new SearchResult
+                    {
+                        Depth = 0,
+                        Score = 0,
+                        Nodes = 1,
+                        Elapsed = TimeSpan.Zero,
+                        PrincipalVariation = p.move.ToUci(),
+                        IsBookMove = true,
+                        Status = "Completed",
+                    });
                     SendBestMove(p.move);
                 }
+                // Track the position we just moved to for duplicate avoidance.
+                _openingHistory.Add(_position.Hash);
                 return;
             }
         }
@@ -229,9 +301,21 @@ public static class UciLoop
             myIncMs: myIncMs,
             opponentIncMs: opponentIncMs,
             movestogo: gp.Movestogo,
-            token: default);
+            overheadMs: _moveOverheadMs);
+
+        if (gp.Nodes is long maxNodes)
+            limits.MaxNodes = maxNodes;
+
+        // "go infinite" ignores clock and depth limits; it runs until "stop".
+        if (gp.Infinite)
+        {
+            limits.MaxDepth = SearchLimits.MaxDepthDefault;
+            limits.SoftLimit = null;
+            limits.HardLimit = null;
+        }
 
         limits.Threads = _threads;
+        limits.GameHistory = _gameHistory;
 
         var cts = new CancellationTokenSource();
         limits.Token = cts.Token;
@@ -239,34 +323,30 @@ public static class UciLoop
         _cts = cts;
         _searchTask = Task.Run(() =>
         {
+            SearchResult result;
             try
             {
-                var result = Search.Think(_position, limits, r =>
+                result = Search.Think(_position, limits, r =>
                 {
                     lock (_searchLock)
                     {
                         SendInfo(r);
                     }
                 });
-
-                lock (_searchLock)
-                {
-                    SendBestMove(result.BestMove);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // Search stopped — still report the best move found so far.
-                lock (_searchLock)
-                {
-                    var result = new SearchResult { BestMove = default };
-                    // Re-run a cheap best move? We don't have it here; Think returns last best on cancel,
-                    // but the exception propagates before returning. Capture it differently below.
-                }
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"search error: {ex}");
+                result = new SearchResult { BestMove = FindFallbackMove(_position) };
+            }
+
+            try
+            {
+                lock (_searchLock)
+                {
+                    SendBestMove(result.BestMove);
+                    SendSearchStatistics(result);
+                }
             }
             finally
             {
@@ -280,49 +360,5 @@ public static class UciLoop
                 }
             }
         });
-    }
-
-    private static void SendInfo(SearchResult r)
-    {
-        string pv = string.IsNullOrEmpty(r.PrincipalVariation) ? "" : $" pv {r.PrincipalVariation}";
-        Send($"info depth {r.Depth} score cp {r.Score} nodes {r.Nodes} time {r.Elapsed.TotalMilliseconds:F0}{pv}");
-    }
-
-    private static void SendBestMove(Move move)
-    {
-        string uci = move == default ? "0000" : move.ToUci();
-        Send($"bestmove {uci}");
-    }
-
-    private static void WaitForSearch()
-    {
-        Task? task;
-        lock (_searchLock)
-        {
-            task = _searchTask;
-        }
-        task?.Wait();
-        lock (_searchLock)
-        {
-            _searchTask = null;
-            _cts = null;
-        }
-    }
-
-    private static void CancelSearch()
-    {
-        lock (_searchLock)
-        {
-            _cts?.Cancel();
-        }
-    }
-
-    private static void Send(string text)
-    {
-        lock (_searchLock)
-        {
-            Console.Out.WriteLine(text);
-            Console.Out.Flush();
-        }
     }
 }

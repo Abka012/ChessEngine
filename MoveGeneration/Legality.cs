@@ -49,7 +49,8 @@ public static class Legality
         // Enemy king
         int eksq = BitOperations.TrailingZeroCount(
             pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteKing : Piece.BlackKing)]);
-        danger |= Attacks.King[eksq];
+        if (eksq < 64)
+            danger |= Attacks.King[eksq];
 
         return danger;
     }
@@ -151,6 +152,35 @@ public static class Legality
         return tbl;
     }
 
+    /// <summary>
+    /// Whether <paramref name="sq"/> is attacked by any piece of
+    /// <paramref name="byColor"/> under the given occupancy.
+    /// </summary>
+    public static bool IsSquareAttacked(Position pos, int sq, int byColor, ulong occ)
+    {
+        ulong pawns = pos.Pieces[(int)(byColor == 0 ? Piece.WhitePawn : Piece.BlackPawn)];
+        return IsSquareAttacked(pos, sq, byColor, occ, pawns);
+    }
+
+    /// <summary>
+    /// Overload used by en-passant legality where the captured pawn has already
+    /// been removed from the pawn bitboard.
+    /// </summary>
+    public static bool IsSquareAttacked(Position pos, int sq, int byColor, ulong occ, ulong pawns)
+    {
+        ulong knights = pos.Pieces[(int)(byColor == 0 ? Piece.WhiteKnight : Piece.BlackKnight)];
+        ulong bishops = pos.Pieces[(int)(byColor == 0 ? Piece.WhiteBishop : Piece.BlackBishop)];
+        ulong rooks = pos.Pieces[(int)(byColor == 0 ? Piece.WhiteRook : Piece.BlackRook)];
+        ulong queens = pos.Pieces[(int)(byColor == 0 ? Piece.WhiteQueen : Piece.BlackQueen)];
+        ulong king = pos.Pieces[(int)(byColor == 0 ? Piece.WhiteKing : Piece.BlackKing)];
+
+        return (Attacks.Pawn[1 - byColor, sq] & pawns) != 0
+            || (Attacks.Knight[sq] & knights) != 0
+            || (Attacks.King[sq] & king) != 0
+            || (Magic.BishopAttacks(sq, occ) & (bishops | queens)) != 0
+            || (Magic.RookAttacks(sq, occ) & (rooks | queens)) != 0;
+    }
+
     public static bool IsInCheck(Position pos)
     {
         bool white = pos.WhiteToMove;
@@ -158,21 +188,7 @@ public static class Legality
             pos.Pieces[(int)(white ? Piece.WhiteKing : Piece.BlackKing)]);
         int enemyColor = white ? 1 : 0;
 
-        ulong occ = pos.AllOccupied;
-
-        ulong enemyPawns = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhitePawn : Piece.BlackPawn)];
-        ulong enemyKnights = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteKnight : Piece.BlackKnight)];
-        ulong enemyBQ = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteBishop : Piece.BlackBishop)]
-                       | pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteQueen : Piece.BlackQueen)];
-        ulong enemyRQ = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteRook : Piece.BlackRook)]
-                       | pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteQueen : Piece.BlackQueen)];
-        ulong enemyKing = pos.Pieces[(int)(enemyColor == 0 ? Piece.WhiteKing : Piece.BlackKing)];
-
-        return (Attacks.Pawn[1 - enemyColor, kingSq] & enemyPawns) != 0
-            || (Attacks.Knight[kingSq] & enemyKnights) != 0
-            || (Attacks.King[kingSq] & enemyKing) != 0
-            || (Magic.BishopAttacks(kingSq, occ) & enemyBQ) != 0
-            || (Magic.RookAttacks(kingSq, occ) & enemyRQ) != 0;
+        return IsSquareAttacked(pos, kingSq, enemyColor, pos.AllOccupied);
     }
 }    
     

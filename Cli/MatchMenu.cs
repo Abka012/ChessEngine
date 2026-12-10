@@ -29,21 +29,25 @@ internal static class MatchMenu
         switch (mode)
         {
             case MatchMode.FixedDepth:
-                Console.Write("Engine search depth (default 5): ");
                 config.Depth = PromptInt("Engine search depth (default 5): ", 5);
                 break;
             case MatchMode.MoveTime:
-                Console.Write("Move time in ms (default 1000): ");
                 config.MoveTimeMs = PromptInt("Move time in ms (default 1000): ", 1000);
                 break;
             case MatchMode.Clock:
-                Console.Write("Clock base minutes (default 5): ");
                 int baseMin = PromptInt("Clock base minutes (default 5): ", 5);
-                Console.Write("Clock increment seconds (default 0): ");
                 int incSec = PromptInt("Clock increment seconds (default 0): ", 0);
                 config.ClockBaseMs = baseMin * 60_000;
                 config.ClockIncrementMs = incSec * 1000;
                 break;
+        }
+
+        Console.Write("Opponent engine path (blank = Stockfish): ");
+        string? opponent = Console.ReadLine();
+        if (!string.IsNullOrWhiteSpace(opponent))
+        {
+            config.OpponentPath = opponent.Trim();
+            config.OpponentArgs = "--uci";
         }
 
         config.Games = PromptInt("Number of games (default 2): ", 2);
@@ -51,6 +55,17 @@ internal static class MatchMenu
         string? swap = Console.ReadLine();
         config.SwapColors = string.IsNullOrWhiteSpace(swap) || swap.StartsWith("y", StringComparison.OrdinalIgnoreCase);
         config.Concurrency = PromptInt("Concurrent games (default 1): ", 1);
+
+        Console.Write("Use SPRT early stopping? (y/n, default n): ");
+        string? sprt = Console.ReadLine();
+        if (sprt?.StartsWith("y", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            config.UseSprt = true;
+            config.PrintGames = false;
+            config.MinGames = PromptInt("Minimum games before stopping (default 10): ", 10);
+            config.Sprt.Elo0 = 0;
+            config.Sprt.Elo1 = PromptDouble("Alternative hypothesis Elo (default 5): ", 5);
+        }
 
         Console.WriteLine("\nStarting match...");
         MatchResult result = MatchRunner.Run(config);
@@ -70,6 +85,16 @@ internal static class MatchMenu
         {
             Console.WriteLine($"Elo estimate:  {result.EloEstimate:+0.0;-0.0} (too few games for CI)");
         }
+
+        if (result.Sprt is { } sprtResult)
+        {
+            Console.WriteLine(
+                $"SPRT:          LLR {sprtResult.Llr:F2} " +
+                $"(bounds {sprtResult.LowerBound:F2}..{sprtResult.UpperBound:F2}) " +
+                (sprtResult.Finished
+                    ? (sprtResult.AcceptAlternative ? "accept H1" : "accept H0")
+                    : "inconclusive"));
+        }
     }
 
     private static int PromptInt(string prompt, int defaultValue)
@@ -77,6 +102,15 @@ internal static class MatchMenu
         Console.Write(prompt);
         string? input = Console.ReadLine();
         if (int.TryParse(input, out int value) && value > 0)
+            return value;
+        return defaultValue;
+    }
+
+    private static double PromptDouble(string prompt, double defaultValue)
+    {
+        Console.Write(prompt);
+        string? input = Console.ReadLine();
+        if (double.TryParse(input, out double value))
             return value;
         return defaultValue;
     }

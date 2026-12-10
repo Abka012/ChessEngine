@@ -28,6 +28,34 @@ Menu:
 4. Exit
 ```
 
+## Non-interactive CLI
+
+The engine also supports non-interactive commands for benchmarking and automated matches:
+
+```bash
+# Benchmark on standard positions at a fixed depth
+dotnet run --project chess-engine.csproj -c Release -- --bench --depth 8
+
+# Automated match (default opponent: Stockfish)
+dotnet run --project chess-engine.csproj -c Release -- --match --games 10 --movetime 100
+
+# Match against another engine build (A/B testing)
+dotnet run --project chess-engine.csproj -c Release -- --match --games 60 --movetime 100 \
+    --engine ./bin/Release/net11.0/chess-engine \
+    --opponent ./bin/Release/net11.0/chess-engine-old
+
+# Match with SPRT early stopping
+dotnet run --project chess-engine.csproj -c Release -- --match --games 200 --movetime 100 \
+    --sprt 5 --min-games 20 --no-pgn
+
+# UCI mode (for GUIs)
+dotnet run --project chess-engine.csproj -c Release -- --uci
+```
+
+Options: `--bench`, `--depth`, `--match`, `--games`, `--movetime`, `--concurrency`,
+`--no-pgn`, `--engine`, `--engine-args`, `--opponent`, `--opponent-args`,
+`--opening-file`, `--sprt`, `--min-games`, `--uci`.
+
 ## Option 1 — Match vs Stockfish
 
 Plays our engine against a locally installed Stockfish using the UCI protocol
@@ -67,20 +95,56 @@ Commands: `uci`, `isready`, `ucinewgame`, `setoption`, `position`
 
 Replies with `info` lines during search and `bestmove <uci>` when done.
 
-## Opening book
+## UCI Options
 
-The engine probes a Polyglot `.bin` opening book (standard Polyglot Zobrist keys,
-781-entry Random64 table). Download a book from
-https://github.com/ChrisWhittington/polyglot-books and place it as `book.bin`:
+In addition to standard UCI options (`Hash`, `Threads`, `Move Overhead`), the
+engine supports opening book configuration:
 
-```bash
-cp ~/Downloads/<book>.bin ./book.bin
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `Opening Book` | check | true | Enable/disable Polyglot opening book |
+| `Book Max Ply` | spin | 30 | Maximum ply at which book is consulted |
+| `Book Variety` | spin | 3 | Selection variety (0-10, 0=highest weight only, 10=fully weighted random) |
+| `Book Seed` | spin | 0 | Random seed for reproducible opening selection (0=random) |
+
+Example UCI session:
+```
+setoption name Opening Book value true
+setoption name Book Max Ply value 20
+setoption name Book Variety value 5
+setoption name Book Seed value 42
 ```
 
-The book path is read from `CHESS_ENGINE_BOOK`, falling back to `./book.bin`.
-If missing or no book move is found, the engine falls back to search. Book moves
-are chosen with weighted random selection, so different games can play different
-openings (London, Queen's Gambit, etc.).
+## Search Statistics
+
+After each search, the engine prints a `Search Statistics` block with:
+- Requested/Completed depth, best move, evaluation, nodes, NPS, time
+- TT hits, beta cutoffs, quiescence nodes, book move flag, search status
+
+Example:
+```
+Search Statistics
+-----------------
+Requested Depth: 3
+Completed Depth: 3
+Best Move: e2e4
+Evaluation: cp 25
+Nodes: 1523
+NPS: 47786
+Time: 32 ms
+TT Hits: 32
+Beta Cutoffs: 61
+QSearch Nodes: 791
+Book Move: No
+Search Status: Completed
+```
+
+## PGN Output
+
+Match games include full PGN output with proper SAN notation, `[SetUp "1"]`/`[FEN "..."]`
+headers for custom starting positions, and correct move numbering derived from the
+starting FEN's fullmove counter (or from complete move history when available).
+
 
 ## Environment variables
 

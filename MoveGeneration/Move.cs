@@ -82,40 +82,11 @@ public readonly struct Move : IEquatable<Move>
     /// <returns>The corresponding legal move.</param>
     /// <exception cref="FormatException">If the UCI string is invalid.</exception>
     public static Move FromUci(string uci, Position pos)
-{
-    if (uci.Length < 4)
-        throw new FormatException($"Invalid UCI move: {uci}");
-
-    int from = SquareIndex(uci[0], uci[1]);
-    int to = SquareIndex(uci[2], uci[3]);
-
-    MoveFlag flag = MoveFlag.Quiet;
-
-    // Check if capture
-    if (pos.Squares[to] != Piece.None)
-        flag = MoveFlag.Capture;
-
-    if (uci.Length >= 5)
     {
-        char promo = uci[4];
-        bool white = pos.WhiteToMove;
-        int colorOffset = white ? 0 : 6;
-        Piece promoPiece = promo switch
-        {
-            'n' => (Piece)(colorOffset + 1),
-            'b' => (Piece)(colorOffset + 2),
-            'r' => (Piece)(colorOffset + 3),
-            'q' => (Piece)(colorOffset + 4),
-            _ => throw new FormatException($"Invalid promotion piece: {promo}"),
-        };
-
-        flag = flag == MoveFlag.Capture
-            ? (MoveFlag)(12 + (promoPiece - (Piece)(colorOffset + 1))) // PromoCaptureKnight..Queen
-            : (MoveFlag)(8 + (promoPiece - (Piece)(colorOffset + 1))); // PromoteKnight..Queen
+        if (!TryFromUci(uci, pos, out Move move))
+            throw new FormatException($"Invalid or illegal UCI move: {uci}");
+        return move;
     }
-
-    return new Move(from, to, flag);
-}
 
     /// <summary>
     /// Try to parse a UCI move string into a <see cref="Move"/>, validated against

@@ -1,3 +1,5 @@
+using ChessEngine.OpeningBook;
+
 /// <summary>
 /// Human vs engine interactive game mode. Prompts for color, depth, and moves.
 /// Displays the board and PGN after the game ends.
@@ -33,6 +35,11 @@ internal static class HumanGame
         Position pos = Fen.Parse(Fen.Initial);
         var uciMoves = new List<string>();
 
+        // Allocate move spans once outside the loop to avoid CA2014 (potential
+        // stack overflow from repeated stackalloc inside a loop).
+        Span<Move> legal = stackalloc Move[256];
+        Span<Move> next = stackalloc Move[256];
+
         for (int ply = 0; ply < 300; ply++)
         {
             Console.WriteLine(PositionPrinter.Render(pos));
@@ -66,7 +73,6 @@ internal static class HumanGame
                     continue;
                 }
 
-                Span<Move> legal = stackalloc Move[256];
                 int n = LegalMoveGenerator.Generate(pos, legal);
                 bool found = false;
                 for (int i = 0; i < n; i++)
@@ -92,7 +98,6 @@ internal static class HumanGame
                 pos.MakeMove(move);
                 pos.Validate();
 
-                Span<Move> next = stackalloc Move[256];
                 int nextN = LegalMoveGenerator.Generate(pos, next);
                 if (nextN == 0)
                 {
@@ -121,7 +126,6 @@ internal static class HumanGame
                 pos.MakeMove(engineMove);
                 pos.Validate();
 
-                Span<Move> next = stackalloc Move[256];
                 int nextN = LegalMoveGenerator.Generate(pos, next);
                 if (nextN == 0)
                 {

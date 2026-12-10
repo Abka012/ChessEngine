@@ -47,50 +47,52 @@ public static partial class Evaluator
         int kingSq = BitOperations.TrailingZeroCount(kingBB);
         int kingFile = kingSq & 7;
         int kingRank = kingSq >> 3;
+        int direction = white ? 1 : -1;
+        int homeRank = white ? 0 : 7;
 
-        // Shield rank is the pawn starting rank: rank 2 (index 1) for white, rank 7 (index 6) for black.
-        int shieldRank = white ? 1 : 6;
-
-        int mg = 0;
-        int eg = 0;
+        // The shield is the pawn rank directly in front of the king, evaluated
+        // on the king's file and its two neighbours.
+        int shieldRank = kingRank + direction;
+        if (shieldRank < 0 || shieldRank > 7)
+            return (0, 0);
 
         bool kingCastled = (white && kingSq is 6 or 2) || (!white && kingSq is 62 or 58);
 
-        // If the king has moved off its starting square but did not castle, it is in the open.
-        bool kingMovedNotCastled = (white && kingRank == 0 && kingFile != 4 && !kingCastled) ||
-                                   (!white && kingRank == 7 && kingFile != 4 && !kingCastled);
+        int mg = 0;
+        int eg = 0;
+        bool hasShieldPawn = false;
 
-        if (kingMovedNotCastled)
-        {
-            mg += KingInOpenMg;
-            eg += KingInOpenEg;
-        }
-
-        // Evaluate the 3 shield squares in front of the king.
         ulong ownPawns = pos.Pieces[(int)(white ? Piece.WhitePawn : Piece.BlackPawn)];
 
         for (int f = Math.Max(0, kingFile - 1); f <= Math.Min(7, kingFile + 1); f++)
         {
-            int shieldSq = shieldRank * 8 + f;
-            ulong shieldBB = 1UL << shieldSq;
-
-            bool hasShieldPawn = (ownPawns & shieldBB) != 0;
-
-            if (!hasShieldPawn)
+            if ((ownPawns & (1UL << (shieldRank * 8 + f))) != 0)
             {
-                // Missing shield pawn — king is exposed.
-                if (kingCastled)
-                {
-                    mg += ShieldMissingMg;
-                    eg += ShieldMissingEg;
-                }
+                hasShieldPawn = true;
+                continue;
             }
-            else if (shieldRank != (white ? 1 : 6))
+
+            // A pawn one rank further forward still shields the king, but less
+            // effectively because it leaves a hole behind it.
+            int advancedRank = shieldRank + direction;
+            if (advancedRank >= 0 && advancedRank <= 7 &&
+                (ownPawns & (1UL << (advancedRank * 8 + f))) != 0)
             {
-                // Shield pawn has advanced from its starting square — weakened shield.
                 mg += ShieldAdvancedMg;
                 eg += ShieldAdvancedEg;
             }
+            else if (kingCastled)
+            {
+                mg += ShieldMissingMg;
+                eg += ShieldMissingEg;
+            }
+        }
+
+        // A king that has left its home rank without any pawn cover is exposed.
+        if (!hasShieldPawn && kingRank != homeRank)
+        {
+            mg += KingInOpenMg;
+            eg += KingInOpenEg;
         }
 
         return (mg, eg);

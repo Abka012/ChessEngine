@@ -1,30 +1,48 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Threading;
+using ChessEngine.OpeningBook;
 
-public static class Search
+public static partial class Search
 {
     private const int Infinity = 1_000_000;
-    private const int Mate = 990_000;          // scores near this are mates
-    private const int MateThreshold = Infinity - Mate;
+    internal const int Mate = 990_000;          // scores near this are mates
+    internal const int MateScoreThreshold = Mate - 1_000;
+
+    /// <summary>Whether a score represents a forced mate.</summary>
+    internal static bool IsMateScore(int score) => Math.Abs(score) >= MateScoreThreshold;
+
+    /// <summary>Full moves until mate for a mate score (UCI convention).</summary>
+    internal static int MateDistance(int score)
+    {
+        int plies = Mate - Math.Abs(score);
+        return (Math.Max(plies, 0) + 1) / 2;
+    }
 
     private const int MaxQuiescenceDepth = 8;  // safety cap to avoid endless captures
+    private const int MaxSearchPly = 128;      // hard cap for check extensions
 
     // MVV-LVA piece values.
     private static readonly int[] PieceValue = { 100, 320, 330, 500, 900, 0 }; // P, N, B, R, Q, K
 
-    internal static TranspositionTable Table = new(1 << 20);
+    internal static TranspositionTable Table = new(1 << 21);
 
     /// <summary>Resize the transposition table (used by UCI setoption name Hash).</summary>
     public static void SetHashMebibytes(int mebibytes)
     {
         int bytes = mebibytes * 1024 * 1024;
-        int entries = Math.Max(1 << 10, bytes / 32);
+        int entries = Math.Max(1 << 10, bytes / 16); // two 64-bit words per entry
         Table = new TranspositionTable(entries);
     }
 
     // Killer moves (two slots per ply) and history table for quiet-move ordering.
     private static readonly int[][] Killers = new int[2][];
     private static readonly int[] History = new int[12 * 64]; // [piece][square]
+
+    // Per-search statistics counters, reset at the start of each Think() call.
+    private static long _ttHits;
+    private static long _betaCutoffs;
+    private static long _qSearchNodes;
 
     static Search()
     {
@@ -40,10 +58,16 @@ public static class Search
     /// <param name="onIteration">Optional callback invoked after each completed depth iteration.</param>
     public static SearchResult Think(Position pos, SearchLimits limits, Action<SearchResult>? onIteration = null)
     {
-        Table.Clear();
+        // The transposition table is intentionally kept between searches. It is
+        // cleared by "ucinewgame" or when the hash size changes.
         Array.Clear(History, 0, History.Length);
         for (int i = 0; i < Killers.Length; i++)
             Array.Clear(Killers[i], 0, Killers[i].Length);
+
+        // Reset per-search statistics counters.
+        _ttHits = 0;
+        _betaCutoffs = 0;
+        _qSearchNodes = 0;
 
         var sw = Stopwatch.StartNew();
         long nodes = 0;
@@ -51,22 +75,45 @@ public static class Search
         SearchResult best = new();
         Move bestMove = default;
         int bestScore = -Infinity;
+        int previousScore = 0;
+
+        List<ulong> repetition = BuildRepetition(limits.GameHistory, pos);
+        int gameHistoryCount = repetition.Count;
 
         // Depth 0 means quiescence only.
         if (limits.MaxDepth <= 0)
         {
-            int score = Quiescence(pos, -Infinity, Infinity, 0, 0, ref nodes, limits, sw);
+            int score = 0;
+            try
+            {
+                score = Quiescence(pos, -Infinity, Infinity, 0, 0, ref nodes, limits, sw, repetition, gameHistoryCount);
+            }
+            catch (OperationCanceledException)
+            {
+                // Keep a legal fallback move and a neutral score.
+            }
+
             var result = new SearchResult
             {
                 Elapsed = sw.Elapsed,
-                BestMove = default,
+                BestMove = FindFallbackMove(pos),
                 Score = score,
                 Depth = 0,
                 Nodes = nodes,
+                RequestedDepth = 0,
+                CompletedDepth = 0,
+                CompletedNormally = true,
+                TTHits = _ttHits,
+                BetaCutoffs = _betaCutoffs,
+                QSearchNodes = _qSearchNodes,
+                Status = "Completed",
             };
             onIteration?.Invoke(result);
             return result;
         }
+
+        bool completedNormally = true;
+        int completedDepth = 0;
 
         try
         {
@@ -74,33 +121,254 @@ public static class Search
             {
                 CheckTime(sw, limits);
 
-                int score = SearchRoot(pos, depth, limits, ref nodes, sw, out Move iterationBest);
+                // Aspiration windows: around the previous score, widening until
+                // the result falls inside the window. Skip them for the first
+                // few plies and for mate scores, where a wider window is cheap.
+                int window = 50;
+                bool aspiration = depth >= 4 && !IsMateScore(previousScore) &&
+                                  previousScore > -MateScoreThreshold;
+                int alpha = aspiration ? Math.Max(-Infinity, previousScore - window) : -Infinity;
+                int beta = aspiration ? Math.Min(Infinity, previousScore + window) : Infinity;
 
+                int score;
+                Move iterationBest;
+                while (true)
+                {
+                    score = SearchRoot(pos, depth, alpha, beta, limits, ref nodes, sw,
+                        out iterationBest, repetition, gameHistoryCount);
+
+                    if (aspiration && score <= alpha)
+                    {
+                        beta = (alpha + beta) / 2;
+                        alpha = Math.Max(-Infinity, score - window);
+                        window *= 2;
+                        continue;
+                    }
+
+                    if (aspiration && score >= beta)
+                    {
+                        beta = Math.Min(Infinity, score + window);
+                        alpha = Math.Max(-Infinity, alpha);
+                        window *= 2;
+                        continue;
+                    }
+
+                    break;
+                }
+
+                previousScore = score;
                 bestMove = iterationBest;
                 bestScore = score;
+                completedDepth = depth;
                 var result = new SearchResult
                 {
                     BestMove = iterationBest,
                     Score = score,
                     Depth = depth,
                     Nodes = nodes,
+                    Elapsed = sw.Elapsed,
+                    PrincipalVariation = BuildPrincipalVariation(pos, iterationBest),
+                    RequestedDepth = limits.MaxDepth,
+                    CompletedDepth = depth,
+                    CompletedNormally = true,
+                    TTHits = _ttHits,
+                    BetaCutoffs = _betaCutoffs,
+                    QSearchNodes = _qSearchNodes,
+                    Status = "Completed",
                 };
                 onIteration?.Invoke(result);
                 best.BestMove = iterationBest;
                 best.Score = score;
                 best.Depth = depth;
                 best.Nodes = nodes;
+                best.PrincipalVariation = result.PrincipalVariation;
+                best.RequestedDepth = limits.MaxDepth;
+                best.CompletedDepth = depth;
+                best.CompletedNormally = true;
+                best.TTHits = _ttHits;
+                best.BetaCutoffs = _betaCutoffs;
+                best.QSearchNodes = _qSearchNodes;
+                best.Status = "Completed";
+
+                // The soft limit is the point at which we should stop starting
+                // new iterations. The hard limit is enforced inside the search.
+                if (limits.SoftLimit is TimeSpan soft && sw.Elapsed >= soft)
+                    break;
             }
         }
         catch (OperationCanceledException)
         {
             // Stopped mid-iteration — keep the last completed iteration's result.
+            completedNormally = false;
         }
 
         best.Elapsed = sw.Elapsed;
-        best.BestMove = bestMove;
-        best.Score = bestScore;
+        best.BestMove = bestMove != default ? bestMove : FindFallbackMove(pos);
+        best.Score = bestScore == -Infinity ? 0 : bestScore;
+        best.Nodes = nodes;
+        best.RequestedDepth = limits.MaxDepth;
+        best.CompletedDepth = completedDepth;
+        best.CompletedNormally = completedNormally;
+        best.TTHits = _ttHits;
+        best.BetaCutoffs = _betaCutoffs;
+        best.QSearchNodes = _qSearchNodes;
+        best.Status = completedNormally ? "Completed" : "Interrupted";
         return best;
+    }
+
+    private static List<ulong> BuildRepetition(IReadOnlyList<ulong>? gameHistory, Position pos)
+    {
+        var repetition = new List<ulong>(gameHistory?.Count + 1 ?? 1);
+        if (gameHistory is not null)
+        {
+            for (int i = 0; i < gameHistory.Count; i++)
+                repetition.Add(gameHistory[i]);
+        }
+
+        if (repetition.Count == 0 || repetition[^1] != pos.Hash)
+            repetition.Add(pos.Hash);
+
+        return repetition;
+    }
+
+    private static Move FindFallbackMove(Position pos)
+    {
+        Span<Move> moves = stackalloc Move[256];
+        int n = LegalMoveGenerator.Generate(pos, moves);
+        return n > 0 ? moves[0] : default;
+    }
+
+    /// <summary>
+    /// Reconstruct a principal variation by walking the best moves stored in the
+    /// transposition table. Entries are validated against legal move generation
+    /// so a stale or colliding entry can never emit an illegal PV.
+    /// </summary>
+    private static string BuildPrincipalVariation(Position root, Move bestMove)
+    {
+        if (bestMove == default)
+            return "";
+
+        var pv = new List<Move>(16);
+        Position walk = root.Clone();
+        Move move = bestMove;
+        ulong startKey = walk.Hash;
+
+        for (int ply = 0; ply < 32 && move != default; ply++)
+        {
+            if (!IsLegal(walk, move))
+                break;
+
+            pv.Add(move);
+            walk.MakeMove(move);
+
+            if (walk.Hash == startKey || !Table.TryProbe(walk.Hash, 0, out var entry))
+                break;
+
+            move = entry.BestMove;
+        }
+
+        if (pv.Count == 0)
+            return "";
+
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < pv.Count; i++)
+        {
+            if (i > 0)
+                sb.Append(' ');
+            sb.Append(pv[i].ToUci());
+        }
+        return sb.ToString();
+    }
+
+    private static bool IsLegal(Position pos, Move move)
+    {
+        Span<Move> moves = stackalloc Move[256];
+        int n = LegalMoveGenerator.Generate(pos, moves);
+        for (int i = 0; i < n; i++)
+        {
+            if (moves[i] == move)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsRepetitionDraw(List<ulong> repetition, int gameHistoryCount, int halfmoveClock)
+    {
+        if (repetition.Count == 0)
+            return false;
+
+        ulong key = repetition[^1];
+        int count = 0;
+        int lastPreviousIndex = -1;
+
+        // Without an irreversible move in between, no earlier position can match.
+        // Limiting the scan by the halfmove clock keeps repetition detection cheap
+        // in long games while preserving correctness.
+        int start = Math.Max(0, repetition.Count - 1 - halfmoveClock);
+
+        for (int i = start; i < repetition.Count; i++)
+        {
+            if (repetition[i] != key)
+                continue;
+
+            count++;
+            if (i < repetition.Count - 1)
+                lastPreviousIndex = i;
+        }
+
+        // Threefold across the whole game.
+        if (count >= 3)
+            return true;
+
+        // A twofold repetition inside the current search line is treated as a
+        // draw to avoid search oscillations. Repetitions wholly in the game
+        // history require the third occurrence.
+        return count >= 2 && lastPreviousIndex >= gameHistoryCount;
+    }
+
+    /// <summary>Whether the side to move has any non-pawn material (for null-move pruning safety).</summary>
+    private static bool HasNonPawnMaterial(Position pos)
+    {
+        return pos.Pieces[(int)Piece.WhiteKnight] != 0 ||
+               pos.Pieces[(int)Piece.WhiteBishop] != 0 ||
+               pos.Pieces[(int)Piece.WhiteRook] != 0 ||
+               pos.Pieces[(int)Piece.WhiteQueen] != 0 ||
+               pos.Pieces[(int)Piece.BlackKnight] != 0 ||
+               pos.Pieces[(int)Piece.BlackBishop] != 0 ||
+               pos.Pieces[(int)Piece.BlackRook] != 0 ||
+               pos.Pieces[(int)Piece.BlackQueen] != 0;
+    }
+
+    private static bool IsInsufficientMaterial(Position pos)
+    {
+        if (pos.Pieces[(int)Piece.WhitePawn] != 0 || pos.Pieces[(int)Piece.BlackPawn] != 0 ||
+            pos.Pieces[(int)Piece.WhiteRook] != 0 || pos.Pieces[(int)Piece.BlackRook] != 0 ||
+            pos.Pieces[(int)Piece.WhiteQueen] != 0 || pos.Pieces[(int)Piece.BlackQueen] != 0)
+            return false;
+
+        int whiteKnights = BitOperations.PopCount(pos.Pieces[(int)Piece.WhiteKnight]);
+        int blackKnights = BitOperations.PopCount(pos.Pieces[(int)Piece.BlackKnight]);
+        int whiteBishops = BitOperations.PopCount(pos.Pieces[(int)Piece.WhiteBishop]);
+        int blackBishops = BitOperations.PopCount(pos.Pieces[(int)Piece.BlackBishop]);
+
+        int minorCount = whiteKnights + blackKnights + whiteBishops + blackBishops;
+
+        // K vs K, K+minor vs K.
+        if (minorCount <= 1)
+            return true;
+
+        // K+B vs K+B with both bishops on the same color complex.
+        if (minorCount == 2 && whiteKnights == 0 && blackKnights == 0 &&
+            whiteBishops == 1 && blackBishops == 1)
+        {
+            int wb = BitOperations.TrailingZeroCount(pos.Pieces[(int)Piece.WhiteBishop]);
+            int bb = BitOperations.TrailingZeroCount(pos.Pieces[(int)Piece.BlackBishop]);
+            bool wbDark = ((wb >> 3) + (wb & 7)) % 2 != 0;
+            bool bbDark = ((bb >> 3) + (bb & 7)) % 2 != 0;
+            return wbDark == bbDark;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -126,6 +394,9 @@ public static class Search
     /// </summary>
     public static int SearchPosition(Position pos, int depth)
     {
+        // Fixed-depth searches are used by tests and benchmarks where results
+        // must not depend on a previous search. UCI searches keep the table.
+        Table.Clear();
         var limits = SearchLimits.Depth(depth);
         return Think(pos, limits).Score;
     }
@@ -136,396 +407,5 @@ public static class Search
 
         if (limits.HardLimit is TimeSpan hard && sw.Elapsed >= hard)
             throw new OperationCanceledException("hard time limit reached");
-    }
-
-    private static int SearchRoot(
-        Position pos,
-        int depth,
-        SearchLimits limits,
-        ref long nodes,
-        Stopwatch sw,
-        out Move bestMove)
-    {
-        Span<Move> movesSpan = stackalloc Move[256];
-        int n = LegalMoveGenerator.Generate(pos, movesSpan);
-        if (n == 0)
-        {
-            bestMove = default;
-            return 0; // stalemate
-        }
-
-        // Copy to an array so the parallel workers can index it without capturing a ref struct.
-        Move[] moves = movesSpan.ToArray();
-
-        Move ttMove = default;
-        ulong key = pos.Hash;
-        if (Table.TryProbe(key, depth, out var entry))
-            ttMove = entry.BestMove;
-
-        bool parallel = limits.Threads > 1 && n > 1;
-
-        int bestScore = -Infinity;
-        bestMove = moves[0];
-        int alpha = -Infinity;
-
-        if (parallel)
-        {
-            // Each root move gets a full window; results combined afterwards.
-            // Correct and simple; internal searches still prune fully.
-            var results = new (Move Move, int Score)[n];
-            long[] threadNodes = new long[n];
-
-            Parallel.For(0, n, new ParallelOptions { MaxDegreeOfParallelism = limits.Threads }, i =>
-            {
-                limits.Token.ThrowIfCancellationRequested();
-                Move move = moves[i];
-                Position myPos = pos.Clone();
-                myPos.MakeMove(move);
-                int score;
-                long tn = 0;
-                try
-                {
-                    score = -Negamax(myPos, -Infinity, Infinity, depth - 1, 1, ref tn, limits, sw);
-                }
-                finally
-                {
-                    // myPos is discarded; no need to unmake.
-                }
-                threadNodes[i] = tn;
-                results[i] = (move, score);
-            });
-
-            for (int i = 0; i < n; i++)
-            {
-                nodes += threadNodes[i];
-                if (results[i].Score > bestScore)
-                {
-                    bestScore = results[i].Score;
-                    bestMove = results[i].Move;
-                }
-            }
-        }
-        else
-        {
-            for (int i = 0; i < n; i++)
-            {
-                // Move the TT move to the front.
-                if (ttMove != default && moves[i] != ttMove)
-                {
-                    for (int j = i + 1; j < n; j++)
-                    {
-                        if (moves[j] == ttMove)
-                        {
-                            (moves[i], moves[j]) = (moves[j], moves[i]);
-                            break;
-                        }
-                    }
-                }
-
-                Move move = moves[i];
-                pos.MakeMove(move);
-                int score = -Negamax(pos, -Infinity, -alpha, depth - 1, 1, ref nodes, limits, sw);
-                pos.UnmakeMove(move);
-
-                if (score > bestScore)
-                {
-                    bestScore = score;
-                    bestMove = move;
-                }
-                if (score > alpha)
-                    alpha = score;
-            }
-        }
-
-        return bestScore;
-    }
-
-    private static int Negamax(
-        Position pos,
-        int alpha,
-        int beta,
-        int depthLeft,
-        int ply,
-        ref long nodes,
-        SearchLimits limits,
-        Stopwatch sw)
-    {
-        limits.Token.ThrowIfCancellationRequested();
-
-        if ((nodes & 2047) == 0)
-        {
-            nodes++;
-            CheckTime(sw, limits);
-            if (nodes > limits.MaxNodes)
-                throw new OperationCanceledException("node limit reached");
-        }
-        else
-        {
-            nodes++;
-        }
-
-        // Mate-distance pruning bounds.
-        if (alpha <= -Mate + ply) alpha = -Mate + ply;
-        if (beta >= Mate - ply) beta = Mate - ply;
-        if (alpha >= beta) return alpha;
-
-        // Transposition table probe.
-        ulong key = pos.Hash;
-        Move ttMove = default;
-        int ttValue = 0;
-        if (Table.TryProbe(key, depthLeft, out var entry))
-        {
-            ttMove = entry.BestMove;
-            ttValue = entry.Score;
-            switch (entry.Bound)
-            {
-                case BoundType.Exact: return ttValue;
-                case BoundType.LowerBound: alpha = Math.Max(alpha, ttValue); break;
-                case BoundType.UpperBound: beta = Math.Min(beta, ttValue); break;
-            }
-            if (alpha >= beta) return ttValue;
-        }
-
-        if (depthLeft <= 0)
-            return Quiescence(pos, alpha, beta, ply, 0, ref nodes, limits, sw);
-
-        Span<Move> moves = stackalloc Move[256];
-        int n = LegalMoveGenerator.Generate(pos, moves);
-
-        // Terminal node.
-        if (n == 0)
-        {
-            bool inCheck = Legality.IsInCheck(pos);
-            return inCheck ? -(Mate - ply) : 0;
-        }
-
-        int originalAlpha = alpha;
-
-        // Score moves for ordering.
-        Span<int> scores = stackalloc int[256];
-        for (int i = 0; i < n; i++)
-            scores[i] = ScoreMove(pos, moves[i], ttMove, ply);
-
-        int bestScore = -Infinity;
-        Move bestMove = moves[0];
-
-        for (int i = 0; i < n; i++)
-        {
-            // Selection sort: pick the highest-scoring unsearched move.
-            int bestIndex = i;
-            int bestMoveScore = scores[i];
-            for (int j = i + 1; j < n; j++)
-            {
-                if (scores[j] > bestMoveScore)
-                {
-                    bestMoveScore = scores[j];
-                    bestIndex = j;
-                }
-            }
-            // Swap moves and scores so the chosen move lands at index i.
-            (moves[i], moves[bestIndex]) = (moves[bestIndex], moves[i]);
-            (scores[i], scores[bestIndex]) = (scores[bestIndex], scores[i]);
-
-            Move move = moves[i];
-
-            pos.MakeMove(move);
-
-            int score;
-            if (i == 0)
-            {
-                score = -Negamax(pos, -beta, -alpha, depthLeft - 1, ply + 1, ref nodes, limits, sw);
-            }
-            else
-            {
-                // Principal variation search: null window first.
-                score = -Negamax(pos, -alpha - 1, -alpha, depthLeft - 1, ply + 1, ref nodes, limits, sw);
-                if (score > alpha && score < beta)
-                    score = -Negamax(pos, -beta, -alpha, depthLeft - 1, ply + 1, ref nodes, limits, sw);
-            }
-
-            pos.UnmakeMove(move);
-
-            if (score > bestScore)
-            {
-                bestScore = score;
-                bestMove = move;
-            }
-            if (score > alpha)
-                alpha = score;
-
-            if (score >= beta)
-            {
-                // Fail-high: record killer / history and cut off.
-                if (!move.IsCapture)
-                {
-                    int key2 = move.From * 64 + move.To;
-                    Killers[1][ply] = Killers[0][ply];
-                    Killers[0][ply] = key2;
-                    int piece = (int)pos.Squares[move.From]; // restored by UnmakeMove
-                    History[piece * 64 + move.To] += depthLeft * depthLeft;
-                }
-                break;
-            }
-        }
-
-        // Store in TT.
-        BoundType bound;
-        if (bestScore >= beta)
-            bound = BoundType.LowerBound;
-        else if (bestScore <= originalAlpha)
-            bound = BoundType.UpperBound;
-        else
-            bound = BoundType.Exact;
-        Table.Store(key, depthLeft, bestScore, bound, bestMove);
-
-        return bestScore;
-    }
-
-    private static int Quiescence(
-        Position pos,
-        int alpha,
-        int beta,
-        int ply,
-        int qDepth,
-        ref long nodes,
-        SearchLimits limits,
-        Stopwatch sw)
-    {
-        limits.Token.ThrowIfCancellationRequested();
-
-        if ((nodes & 2047) == 0)
-        {
-            nodes++;
-            CheckTime(sw, limits);
-            if (nodes > limits.MaxNodes)
-                throw new OperationCanceledException("node limit reached");
-        }
-        else
-        {
-            nodes++;
-        }
-
-        int standPat = Evaluator.Evaluate(pos);
-
-        bool inCheck = Legality.IsInCheck(pos);
-
-        if (!inCheck)
-        {
-            if (standPat >= beta)
-                return standPat;
-            if (standPat > alpha)
-                alpha = standPat;
-        }
-
-        int bestValue = inCheck ? -Infinity : standPat;
-
-        if (qDepth >= MaxQuiescenceDepth)
-            return bestValue;
-
-        Span<Move> moves = stackalloc Move[256];
-        int n = LegalMoveGenerator.Generate(pos, moves);
-
-        // Terminal check (rare in quiescence but safe).
-        if (n == 0)
-        {
-            return inCheck ? -(Mate - ply) : standPat;
-        }
-
-        Move ttMove = default;
-        ulong qKey = pos.Hash;
-        if (Table.TryProbe(qKey, 0, out var entry))
-            ttMove = entry.BestMove;
-
-        Span<int> scores = stackalloc int[256];
-        Span<bool> valid = stackalloc bool[256];
-        int validCount = 0;
-        for (int i = 0; i < n; i++)
-        {
-            Move m = moves[i];
-            bool captureOrPromo = m.IsCapture || m.IsPromotion;
-            if (!inCheck && !captureOrPromo)
-                continue;
-            scores[i] = ScoreMove(pos, m, ttMove, ply);
-            valid[i] = true;
-            validCount++;
-        }
-
-        if (validCount == 0)
-            return bestValue;
-
-        for (int i = 0; i < n; i++)
-        {
-            // Find highest-scoring valid unsearched move.
-            int bestIndex = -1;
-            int bestMoveScore = -Infinity;
-            for (int j = i; j < n; j++)
-            {
-                if (valid[j] && scores[j] > bestMoveScore)
-                {
-                    bestMoveScore = scores[j];
-                    bestIndex = j;
-                }
-            }
-            if (bestIndex < 0)
-                break;
-
-            valid[bestIndex] = false;
-            (moves[i], moves[bestIndex]) = (moves[bestIndex], moves[i]);
-            (scores[i], scores[bestIndex]) = (scores[bestIndex], scores[i]);
-
-            Move move = moves[i];
-
-            pos.MakeMove(move);
-            int score = -Quiescence(pos, -beta, -alpha, ply + 1, qDepth + 1, ref nodes, limits, sw);
-            pos.UnmakeMove(move);
-
-            if (score > bestValue)
-                bestValue = score;
-            if (score > alpha)
-                alpha = score;
-            if (bestValue >= beta)
-                break;
-        }
-
-        return bestValue;
-    }
-
-    private static int ScoreMove(Position pos, Move move, Move ttMove, int ply)
-    {
-        if (move == ttMove)
-            return 10_000_000;
-
-        int score = 0;
-
-        if (move.IsCapture)
-        {
-            Piece captured = pos.Squares[move.To];
-            if (move.IsEnPassant)
-                captured = pos.WhiteToMove ? Piece.BlackPawn : Piece.WhitePawn;
-            int victimKind = (int)captured % 6;
-            int attackerKind = (int)(pos.Squares[move.From]) % 6;
-            // MVV-LVA: most valuable victim, least valuable attacker first.
-            score = 1_000_000 + PieceValue[victimKind] * 16 - PieceValue[attackerKind];
-        }
-        else if (move.IsPromotion)
-        {
-            score = 900_000 + move.PromotionPieceIndex * 1000;
-        }
-        else
-        {
-            // Quiet moves: killers first, then history.
-            int key = move.From * 64 + move.To;
-            if (Killers[0][ply] == key)
-                score = 500_000;
-            else if (Killers[1][ply] == key)
-                score = 400_000;
-            else
-            {
-                int piece = (int)pos.Squares[move.From];
-                score = History[piece * 64 + move.To];
-            }
-        }
-
-        return score;
     }
 }

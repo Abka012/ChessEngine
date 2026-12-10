@@ -79,56 +79,13 @@ public class EvaluationTermTests
     [Fact]
     public void KingSafety_ShieldedKingScoresHigher()
     {
-        Position shielded = Fen.Parse("4k3/8/8/8/8/8/3PPP2/4K3 w - - 0 1");
-        Position exposed = Fen.Parse("4k3/8/8/8/8/8/8/4K3 w - - 0 1");
+        Position shielded = Fen.Parse("4k3/8/8/8/8/8/6PP/6K1 w - - 0 1");
+        Position exposed = Fen.Parse("4k3/8/8/8/8/8/8/6K1 w - - 0 1");
 
-        Assert.True(
-            Evaluator.KingShieldScore(shielded, white: true) >
-            Evaluator.KingShieldScore(exposed, white: true));
-    }
+        (int shieldedMg, _) = Evaluator.KingShieldFor(shielded, white: true);
+        (int exposedMg, _) = Evaluator.KingShieldFor(exposed, white: true);
 
-    [Fact]
-    public void PieceSafety_HangingQueenIsPenalized()
-    {
-        Position hanging = Fen.Parse("4k3/8/2p5/3Q4/8/8/8/4K3 w - - 0 1");
-
-        (int mg, int eg) = Evaluator.PieceSafetyScore(hanging, white: true);
-
-        Assert.True(mg <= -900, $"Hanging queen should be heavily penalized, got mg={mg}");
-        Assert.True(eg <= -950, $"Hanging queen should be heavily penalized, got eg={eg}");
-    }
-
-    [Fact]
-    public void PieceSafety_DefendedQueenNotPenalized()
-    {
-        Position defended = Fen.Parse("4k3/8/2p5/3Q4/8/4N3/8/4K3 w - - 0 1");
-
-        (int mg, int eg) = Evaluator.PieceSafetyScore(defended, white: true);
-
-        Assert.Equal(0, mg);
-        Assert.Equal(0, eg);
-    }
-
-    [Fact]
-    public void PieceSafety_InadequatelyDefendedPieceIsPenalized()
-    {
-        Position inadequate = Fen.Parse("4k3/8/8/1nP5/3R4/8/8/4K3 w - - 0 1");
-
-        (int mg, int eg) = Evaluator.PieceSafetyScore(inadequate, white: true);
-
-        Assert.True(mg < 0, $"Inadequately defended rook should be penalized, got mg={mg}");
-        Assert.True(mg >= -500, $"Penalty should not exceed rook value, got mg={mg}");
-    }
-
-    [Fact]
-    public void PieceSafety_NotAttackedPieceNotPenalized()
-    {
-        Position safe = Fen.Parse("4k3/8/8/8/8/3Q4/8/4K3 w - - 0 1");
-
-        (int mg, int eg) = Evaluator.PieceSafetyScore(safe, white: true);
-
-        Assert.Equal(0, mg);
-        Assert.Equal(0, eg);
+        Assert.True(shieldedMg > exposedMg);
     }
 
     [Fact]

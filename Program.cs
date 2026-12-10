@@ -6,13 +6,9 @@
         // paid inside a timed search.
         Magic.Init();
 
-        // When launched with --uci the engine speaks the UCI protocol on stdin/stdout
-        // (used by the match framework and by external GUIs).
-        if (args.Length > 0 && args.Contains("--uci", StringComparer.OrdinalIgnoreCase))
-        {
-            UciLoop.Run();
+        // Non-interactive modes: UCI protocol, benchmark, or automated match.
+        if (CommandLine.TryRun(args))
             return;
-        }
 
         while (true)
         {

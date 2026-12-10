@@ -1,3 +1,4 @@
+using OpeningBookClass = ChessEngine.OpeningBook.OpeningBook;
 using System.Numerics;
 
 namespace ChessEngine.Lichess;
@@ -6,11 +7,11 @@ public sealed class BotLoop
 {
     private readonly LichessClient _client;
     private readonly int _searchDepth;
-    private readonly global::OpeningBook? _book;
+    private readonly OpeningBookClass? _book;
     private readonly bool _useTablebases;
 
     public BotLoop(string apiToken, int searchDepth = 3,
-        global::OpeningBook? book = null, bool useTablebases = false)
+        OpeningBookClass? book = null, bool useTablebases = false)
     {
         _client = new LichessClient(apiToken);
         _searchDepth = searchDepth;

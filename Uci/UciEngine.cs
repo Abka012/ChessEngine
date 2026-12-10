@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Threading;
 
@@ -164,6 +165,24 @@ public sealed class UciEngine : IDisposable
     }
 
     /// <summary>
+    /// Parsed statistics from a UCI engine's <c>info</c> lines during a search.
+    /// </summary>
+    public sealed class SearchStats
+    {
+        public int Depth { get; set; }
+        public long Nodes { get; set; }
+        public double TimeMs { get; set; }
+        public long Nps { get; set; }
+        public long TThits { get; set; }
+        public int ScoreCp { get; set; }
+        public int ScoreMate { get; set; }
+        public string? PrincipalVariation { get; set; }
+
+        /// <summary>Whether the move came from the opening book (not a search).</summary>
+        public bool IsBookMove { get; set; }
+    }
+
+    /// <summary>
     /// Send <c>position</c> and <c>go</c> commands, then wait for <c>bestmove</c>.
     /// </summary>
     /// <param name="positionFen">FEN of the position to search from.</param>
@@ -175,10 +194,12 @@ public sealed class UciEngine : IDisposable
     /// <param name="nodes">Fixed node count, or null.</param>
     /// <param name="movetime">Fixed time per move (ms), or null.</param>
     /// <param name="cancellationToken">Token to cancel the wait.</param>
+    /// <param name="stats">Output search statistics parsed from info lines.</param>
     /// <returns>The bestmove UCI string from the engine.</returns>
     public string Go(string positionFen, int? wtime = null, int? btime = null,
         int? winc = null, int? binc = null, int? depth = null, int? nodes = null,
-        int? movetime = null, CancellationToken cancellationToken = default)
+        int? movetime = null, CancellationToken cancellationToken = default,
+        SearchStats? stats = null)
     {
         Send(UciProtocol.Position(positionFen));
         Send(UciProtocol.Go(wtime, btime, winc, binc, depth: depth, nodes: nodes, movetime: movetime));
@@ -187,8 +208,81 @@ public sealed class UciEngine : IDisposable
             ? TimeSpan.FromMilliseconds(movetime.Value * 2)
             : TimeSpan.FromSeconds(30);
 
-        string line = WaitForLine(l => l.StartsWith("bestmove "), timeout);
+        var collected = new SearchStats();
+        string line = WaitForLine(l =>
+        {
+            if (l.StartsWith("bestmove "))
+                return true;
+
+            // Parse info lines for statistics.
+            if (l.StartsWith("info ") && stats is not null)
+            {
+                ParseInfoLine(l, collected);
+            }
+            return false;
+        }, timeout);
+
+        stats?.Depth = collected.Depth;
+        stats?.Nodes = collected.Nodes;
+        stats?.TimeMs = collected.TimeMs;
+        stats?.Nps = collected.Nps;
+        stats?.TThits = 0;
+        stats?.ScoreCp = collected.ScoreCp;
+        stats?.ScoreMate = collected.ScoreMate;
+        stats?.PrincipalVariation = collected.PrincipalVariation;
+        // Book moves are detected by depth=0, nodes=1, time=0 (our engine sends
+        // info depth 0 score cp 0 nodes 1 time 0 for book moves).
+        stats?.IsBookMove = collected.Depth == 0 && collected.Nodes == 1 && collected.TimeMs == 0;
+
         return line.Substring("bestmove ".Length).Trim();
+    }
+
+    internal static void ParseInfoLine(string line, SearchStats stats)
+    {
+        var parts = line.Split(' ');
+        for (int i = 0; i < parts.Length - 1; i++)
+        {
+            switch (parts[i])
+            {
+                case "depth":
+                    if (int.TryParse(parts[i + 1], out int d))
+                        stats.Depth = d;
+                    break;
+                case "nodes":
+                    if (long.TryParse(parts[i + 1], out long n))
+                        stats.Nodes = n;
+                    break;
+                case "nps":
+                    if (long.TryParse(parts[i + 1], out long np))
+                        stats.Nps = np;
+                    break;
+                case "tbhits":
+                    if (long.TryParse(parts[i + 1], out long h))
+                        // tbhits from Stockfish is tablebase hits, not our TT hits
+                        break;
+                    break;
+                case "score":
+                    if (i + 2 < parts.Length)
+                    {
+                        if (parts[i + 1] == "cp" && int.TryParse(parts[i + 2], out int cp))
+                            stats.ScoreCp = cp;
+                        else if (parts[i + 1] == "mate" && int.TryParse(parts[i + 2], out int mate))
+                            stats.ScoreMate = mate;
+                    }
+                    break;
+                case "pv":
+                    // Collect PV moves until end of line.
+                    var pvMoves = new List<string>();
+                    for (int j = i + 1; j < parts.Length; j++)
+                        pvMoves.Add(parts[j]);
+                    stats.PrincipalVariation = string.Join(" ", pvMoves);
+                    break;
+                case "time":
+                    if (double.TryParse(parts[i + 1], NumberStyles.Any, CultureInfo.InvariantCulture, out double t))
+                        stats.TimeMs = t;
+                    break;
+            }
+        }
     }
 
     public void Dispose()
