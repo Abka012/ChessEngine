@@ -93,6 +93,14 @@ public class SearchStatsTests
     }
 
     [Fact]
+    public void FixedDepthSearch_ClearsTable_TimedSearchKeepsIt()
+    {
+        Assert.True(SearchLimits.Depth(5).ClearTable);
+        Assert.False(SearchLimits.Movetime(100).ClearTable);
+        Assert.False(TimeManager.FromGo(myTimeMs: 1000).ClearTable);
+    }
+
+    [Fact]
     public void DynamicMaxDepth_TimedSearch_DoesNotCapAt64()
     {
         // A timed search (go movetime) should use MaxDepthDefault (256), not
@@ -194,5 +202,38 @@ public class SearchStatsTests
         Assert.Equal(5, stats.Nodes);
         Assert.Equal(0.45, stats.TimeMs, 0.001);
         Assert.Equal(11111, stats.Nps);
+    }
+
+    [Fact]
+    public void ParseInfoLine_SelDepth_ParsesCorrectly()
+    {
+        var stats = new UciEngine.SearchStats();
+        UciEngine.ParseInfoLine(
+            "info depth 12 seldepth 18 score cp 25 nodes 1000 time 50 nps 20000 pv e2e4", stats);
+
+        Assert.Equal(12, stats.Depth);
+        Assert.Equal(18, stats.SelDepth);
+    }
+
+    [Fact]
+    public void SearchStatistics_SelDepthCoversQuiescence()
+    {
+        var result = Search.Think(Fen.Parse(Fen.Initial), SearchLimits.Depth(5));
+
+        Assert.Equal(5, result.CompletedDepth);
+        Assert.True(result.SelDepth >= result.CompletedDepth,
+            $"seldepth {result.SelDepth} should be at least completed depth {result.CompletedDepth}");
+    }
+
+    [Fact]
+    public void SearchStatistics_TerminalRoot_ReportsZeroSelDepth()
+    {
+        // Fool's mate: White has no legal moves and is checkmated.
+        var pos = Fen.Parse("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3");
+        var result = Search.Think(pos, SearchLimits.Depth(5));
+
+        Assert.Equal("Checkmate", result.Status);
+        Assert.Equal(0, result.CompletedDepth);
+        Assert.Equal(0, result.SelDepth);
     }
 }

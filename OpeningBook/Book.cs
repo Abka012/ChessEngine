@@ -35,7 +35,10 @@ public sealed class OpeningBook
     private bool _loaded;
 
     // Optional seeded random for reproducible opening selection.
-    private readonly Random? _seededRandom;
+    private Random? _seededRandom;
+
+    /// <summary>Seed used to create <see cref="_seededRandom"/>; null means random.</summary>
+    public int? Seed { get; set; }
 
     /// <summary>Whether the book has been loaded (or load was attempted with a missing file).</summary>
     public bool IsLoaded => _loaded;
@@ -49,6 +52,17 @@ public sealed class OpeningBook
     /// <param name="seed">Optional seed for reproducible random selection.</param>
     public OpeningBook(int? seed = null)
     {
+        Seed = seed;
+        _seededRandom = seed.HasValue ? new Random(seed.Value) : null;
+    }
+
+    /// <summary>
+    /// Changes the random seed at runtime (for example after a UCI setoption).
+    /// Null means non-deterministic selection.
+    /// </summary>
+    public void SetSeed(int? seed)
+    {
+        Seed = seed;
         _seededRandom = seed.HasValue ? new Random(seed.Value) : null;
     }
 
@@ -218,9 +232,6 @@ public sealed class OpeningBook
         foreach (var c in candidates)
             totalWeight += c.weight;
 
-        if (totalWeight <= 0)
-            return null;
-
         // Select using weighted selection with variety.
         // VarietyLevel 0.0 = always highest weight; 1.0 = fully weighted random.
         Move selected = SelectWeighted(candidates, totalWeight, options, _seededRandom ?? Random.Shared);
@@ -237,10 +248,20 @@ public sealed class OpeningBook
         List<(Move move, ushort weight)> candidates,
         int totalWeight,
         BookOptions options,
-        Random rng)
+        Random bookRng)
     {
         // Sort by weight descending so we can apply variety bias.
         candidates.Sort((a, b) => b.weight.CompareTo(a.weight));
+
+        // Use an explicit per-probe seed when one is provided; otherwise use
+        // the book's session random (which may be Random.Shared).
+        Random rng = options.Seed.HasValue ? new Random(options.Seed.Value) : bookRng;
+
+        // If weights are not used, or no usable weights exist, select uniformly
+        // among the legal candidates rather than returning null.
+        bool useWeights = options.WeightedSelection && totalWeight > 0;
+        if (!useWeights)
+            return candidates[rng!.Next(candidates.Count)].move;
 
         if (options.VarietyLevel <= 0.0)
         {
@@ -251,7 +272,7 @@ public sealed class OpeningBook
         if (options.VarietyLevel >= 1.0)
         {
             // Fully weighted random.
-            return WeightedRandom(candidates, totalWeight, rng);
+            return WeightedRandom(candidates, totalWeight, rng!);
         }
 
         // Intermediate: raise weights to a power based on variety.
@@ -265,7 +286,7 @@ public sealed class OpeningBook
             total += adjusted[i];
         }
 
-        double roll = rng.NextDouble() * total;
+        double roll = rng!.NextDouble() * total;
         double running = 0.0;
         for (int i = 0; i < candidates.Count; i++)
         {

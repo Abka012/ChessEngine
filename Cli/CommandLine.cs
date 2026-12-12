@@ -79,8 +79,33 @@ public static class CommandLine
             MoveTimeMs = GetInt(args, "--movetime", 100),
             Games = GetInt(args, "--games", 2),
             Concurrency = GetInt(args, "--concurrency", 1),
+            MoveCap = GetInt(args, "--move-cap", 250),
             PrintGames = !Has(args, "--no-pgn"),
+            PrintMoveStats = Has(args, "--move-stats"),
         };
+
+        int clockBaseMs = GetInt(args, "--clock-base-ms", 0);
+        if (clockBaseMs > 0)
+        {
+            config.Mode = MatchMode.Clock;
+            config.ClockBaseMs = clockBaseMs;
+            config.ClockIncrementMs = GetInt(args, "--clock-inc-ms", 0);
+        }
+
+        config.MoveOverheadMs = GetInt(args, "--move-overhead", config.MoveOverheadMs);
+        config.TimeManagement.HorizonMoves =
+            GetInt(args, "--time-horizon", config.TimeManagement.HorizonMoves);
+        int timeFraction = GetInt(args, "--time-fraction", -1);
+        if (timeFraction > 0)
+            config.TimeManagement.MaxTimeFraction = timeFraction / 100.0;
+        int hardMultiplier = GetInt(args, "--hard-multiplier", -1);
+        if (hardMultiplier > 0)
+            config.TimeManagement.HardMultiplier = hardMultiplier / 100.0;
+        int incrementFraction = GetInt(args, "--increment-fraction", -1);
+        if (incrementFraction >= 0)
+            config.TimeManagement.IncrementFraction = incrementFraction / 100.0;
+        config.TimeManagement.MinThinkMs =
+            GetInt(args, "--min-think-ms", config.TimeManagement.MinThinkMs);
 
         string? engine = GetString(args, "--engine");
         if (engine is not null)
@@ -106,30 +131,35 @@ public static class CommandLine
                 .ToArray();
         }
 
-        if (Has(args, "--no-book"))
+        string? openingMode = GetString(args, "--opening-mode");
+        if (openingMode is not null)
         {
-            // Note: --no-book is a UCI option handled by UciLoop; here we just
-            // acknowledge it for CLI parity.
+            config.OpeningMode = openingMode.ToLowerInvariant() switch
+            {
+                "variety" => OpeningScheduleMode.Variety,
+                "paired" => OpeningScheduleMode.Paired,
+                _ => throw new ArgumentException(
+                    $"Unknown opening mode '{openingMode}'. Use 'variety' or 'paired'."),
+            };
         }
+
+        int openingSeed = GetInt(args, "--opening-seed", -1);
+        if (openingSeed >= 0)
+            config.OpeningSeed = openingSeed;
+
+        config.UseOpeningBook = !Has(args, "--no-book");
 
         int bookSeed = GetInt(args, "--book-seed", -1);
         if (bookSeed >= 0)
-        {
-            // Book seed is passed via UCI setoption when running as engine;
-            // for CLI matches it influences the book via MatchConfig if needed.
-        }
+            config.BookSeed = bookSeed;
 
         int bookMaxPly = GetInt(args, "--book-max-ply", -1);
         if (bookMaxPly >= 0)
-        {
-            // Book max ply is passed via UCI setoption.
-        }
+            config.BookMaxPly = bookMaxPly;
 
         double bookVariety = GetDouble(args, "--book-variety", -1);
         if (bookVariety >= 0)
-        {
-            // Book variety is passed via UCI setoption.
-        }
+            config.BookVariety = bookVariety / 10.0;
 
         if (GetInt(args, "--depth", 0) is int depth && depth > 0)
         {
@@ -156,21 +186,17 @@ public static class CommandLine
         Console.WriteLine($"Draws: {result.Draws}");
         Console.WriteLine($"Score: {result.EngineAScore:F2}/{result.TotalGames} " +
                           $"({result.EngineAPercent:F1}%)");
-        Console.WriteLine($"Elo: {result.EloEstimate:+0.0;-0.0}");
+        if (!result.EloIsReliable)
+            Console.WriteLine($"Elo: n/a (need {MatchResult.MinGamesForElo} games for a reliable estimate, " +
+                              $"have {result.TotalGames})");
+        else if (!result.EloIsDefined)
+            Console.WriteLine($"Elo: n/a (score {result.EngineAScore:F1}/{result.TotalGames} " +
+                              "has no finite rating difference)");
+        else
+            Console.WriteLine($"Elo: {result.EloEstimate:+0.0;-0.0}");
 
-        // Average search statistics.
         if (result.TotalGames > 0)
-        {
-            Console.WriteLine("\n=== Average Search Statistics ===");
-            Console.WriteLine($"{result.EngineAName}:");
-            Console.WriteLine($"  Avg Depth: {result.EngineAAvgDepth:F1}  Avg Nodes: {result.EngineAAvgNodes:F0}  " +
-                              $"Avg NPS: {result.EngineAAvgNps:F0}  Avg Time: {result.EngineAAvgTimeMs:F0} ms  " +
-                              $"Avg TT Hits: {result.EngineAAvgTTHits:F0}");
-            Console.WriteLine($"{result.EngineBName}:");
-            Console.WriteLine($"  Avg Depth: {result.EngineBAvgDepth:F1}  Avg Nodes: {result.EngineBAvgNodes:F0}  " +
-                              $"Avg NPS: {result.EngineBAvgNps:F0}  Avg Time: {result.EngineBAvgTimeMs:F0} ms  " +
-                              $"Avg TT Hits: {result.EngineBAvgTTHits:F0}");
-        }
+            MatchReport.PrintMatchStatistics(result);
 
         if (result.Sprt is { } sprt)
         {

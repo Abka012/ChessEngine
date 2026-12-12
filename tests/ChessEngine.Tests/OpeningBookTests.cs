@@ -1,8 +1,11 @@
 namespace ChessEngine.Tests;
 
+using System.Buffers.Binary;
+using System.IO;
+using System.Linq;
+using ChessEngine.OpeningBook;
 using ChessEngine.Pgn;
 using OpeningBookClass = ChessEngine.OpeningBook.OpeningBook;
-using System.Linq;
 
 public class OpeningBookTests
 {
@@ -455,6 +458,127 @@ public class OpeningBookTests
         // The final position after all moves should match the expected FEN.
         string expectedFinalFen = Fen.Write(pos);
         Assert.Equal(expectedFinalFen, Fen.Write(pos));
+    }
+
+    private static string CreateTempBookWithMoves((string uci, ushort weight)[] moves)
+    {
+        string path = Path.GetTempFileName();
+        ulong key = PolyglotHash.Compute(Fen.Parse(Fen.Initial));
+        Position pos = Fen.Parse(Fen.Initial);
+        Span<Move> legal = stackalloc Move[256];
+        int n = LegalMoveGenerator.Generate(pos, legal);
+
+        using var stream = File.Create(path);
+        using var writer = new BinaryWriter(stream);
+        foreach (var (uci, weight) in moves)
+        {
+            Move? found = null;
+            for (int i = 0; i < n; i++)
+            {
+                if (legal[i].ToUci() == uci)
+                {
+                    found = legal[i];
+                    break;
+                }
+            }
+
+            Assert.True(found is not null, $"Book move {uci} is not legal at the initial position");
+            ushort encoded = (ushort)((found.Value.From << 6) | found.Value.To);
+
+            byte[] keyBytes = new byte[8]; BinaryPrimitives.WriteUInt64BigEndian(keyBytes, key);
+            byte[] moveBytes = new byte[2]; BinaryPrimitives.WriteUInt16BigEndian(moveBytes, encoded);
+            byte[] weightBytes = new byte[2]; BinaryPrimitives.WriteUInt16BigEndian(weightBytes, weight);
+            byte[] learnBytes = new byte[4]; BinaryPrimitives.WriteUInt32BigEndian(learnBytes, 0);
+
+            writer.Write(keyBytes);
+            writer.Write(moveBytes);
+            writer.Write(weightBytes);
+            writer.Write(learnBytes);
+        }
+
+        return path;
+    }
+
+    [Fact]
+    public void Book_ZeroWeights_SelectsUniformlyAmongLegalMoves()
+    {
+        string path = CreateTempBookWithMoves(new[] { ("e2e4", (ushort)0), ("d2d4", (ushort)0) });
+        try
+        {
+            var book = new OpeningBookClass();
+            book.Load(path);
+
+            Position pos = Fen.Parse(Fen.Initial);
+            var options = new BookOptions
+            {
+                WeightedSelection = false,
+                VarietyLevel = 1.0,
+            };
+
+            var selected = new HashSet<string>();
+            for (int i = 0; i < 100; i++)
+            {
+                var probe = book.Probe(pos, options);
+                Assert.True(probe.HasValue);
+                Assert.True(probe.Value.move.ToUci() is "e2e4" or "d2d4");
+                selected.Add(probe.Value.move.ToUci());
+            }
+
+            Assert.True(selected.SetEquals(new[] { "e2e4", "d2d4" }));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Book_ProbeOptionSeed_IsReproducible()
+    {
+        string path = CreateTempBookWithMoves(new[] { ("e2e4", (ushort)1), ("d2d4", (ushort)2) });
+        try
+        {
+            var book = new OpeningBookClass();
+            book.Load(path);
+
+            Position pos = Fen.Parse(Fen.Initial);
+            var options = new BookOptions { Seed = 42, VarietyLevel = 1.0 };
+            var optionsAgain = new BookOptions { Seed = 42, VarietyLevel = 1.0 };
+
+            var first = Enumerable.Range(0, 50).Select(_ => book.Probe(pos, options)!.Value.move.ToUci()).ToList();
+            var second = Enumerable.Range(0, 50).Select(_ => book.Probe(pos, optionsAgain)!.Value.move.ToUci()).ToList();
+
+            Assert.Equal(first, second);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Book_NoUsableWeights_DoesNotReturnNull()
+    {
+        string path = CreateTempBookWithMoves(new[] { ("e2e4", (ushort)0), ("d2d4", (ushort)0) });
+        try
+        {
+            var book = new OpeningBookClass();
+            book.Load(path);
+
+            Position pos = Fen.Parse(Fen.Initial);
+            var options = new BookOptions { WeightedSelection = true, VarietyLevel = 0.3 };
+
+            for (int i = 0; i < 20; i++)
+            {
+                var probe = book.Probe(pos, options);
+                Assert.True(probe.HasValue);
+                Assert.True(probe.Value.move.ToUci() is "e2e4" or "d2d4");
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

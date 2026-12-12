@@ -85,4 +85,67 @@ public class MatchConfigTests
         Assert.True(result.EloEstimate > 0);
         Assert.True(result.EngineAPercent == 100);
     }
+
+    [Fact]
+    public void MatchResult_EloReliable_BelowMinimumGames()
+    {
+        var result = new MatchResult
+        {
+            EngineAWins = 0,
+            EngineBWins = 2,
+            Draws = 0,
+            TotalGames = 2,
+        };
+
+        Assert.False(result.EloIsReliable);
+        Assert.True(result.TotalGames < MatchResult.MinGamesForElo);
+    }
+
+    [Fact]
+    public void MatchResult_EloReliable_AtMinimumGames()
+    {
+        var result = new MatchResult
+        {
+            EngineAWins = 5,
+            EngineBWins = 5,
+            Draws = 0,
+            TotalGames = MatchResult.MinGamesForElo,
+        };
+
+        Assert.True(result.EloIsReliable);
+        Assert.Equal(10, MatchResult.MinGamesForElo);
+    }
+
+    [Fact]
+    public void MatchResult_EloReliable_NoGames()
+    {
+        var result = new MatchResult { TotalGames = 0 };
+        Assert.False(result.EloIsReliable);
+    }
+
+    [Fact]
+    public void MatchResult_ShutoutScores_HaveNoFiniteElo()
+    {
+        var loss = new MatchResult { EngineBWins = 10, TotalGames = 10 };
+        var win = new MatchResult { EngineAWins = 10, TotalGames = 10 };
+        var split = new MatchResult
+        {
+            EngineAWins = 5,
+            EngineBWins = 5,
+            TotalGames = 10,
+        };
+
+        Assert.False(loss.EloIsDefined);
+        Assert.False(win.EloIsDefined);
+        Assert.True(split.EloIsDefined);
+    }
+
+    [Fact]
+    public void RequestedDepthFor_OnlyFixedDepthMatchesRecordATarget()
+    {
+        Assert.Equal(0, MatchRunner.RequestedDepthFor(MatchMode.Clock, 5, 64));
+        Assert.Equal(0, MatchRunner.RequestedDepthFor(MatchMode.MoveTime, 5, 64));
+        Assert.Equal(6, MatchRunner.RequestedDepthFor(MatchMode.FixedDepth, 6, 6));
+        Assert.Equal(6, MatchRunner.RequestedDepthFor(MatchMode.FixedDepth, 6, 0));
+    }
 }

@@ -43,6 +43,7 @@ public static partial class Search
     private static long _ttHits;
     private static long _betaCutoffs;
     private static long _qSearchNodes;
+    private static int _selDepth;
 
     static Search()
     {
@@ -60,6 +61,8 @@ public static partial class Search
     {
         // The transposition table is intentionally kept between searches. It is
         // cleared by "ucinewgame" or when the hash size changes.
+        if (limits.ClearTable)
+            Table.Clear();
         Array.Clear(History, 0, History.Length);
         for (int i = 0; i < Killers.Length; i++)
             Array.Clear(Killers[i], 0, Killers[i].Length);
@@ -68,6 +71,7 @@ public static partial class Search
         _ttHits = 0;
         _betaCutoffs = 0;
         _qSearchNodes = 0;
+        _selDepth = 0;
 
         var sw = Stopwatch.StartNew();
         long nodes = 0;
@@ -79,6 +83,49 @@ public static partial class Search
 
         List<ulong> repetition = BuildRepetition(limits.GameHistory, pos);
         int gameHistoryCount = repetition.Count;
+
+        // Terminal and drawn roots must not enter iterative deepening. Without
+        // this guard a checkmate/stalemate root completes 256 empty iterations
+        // and reports a meaningless depth of 256.
+        Span<Move> rootMoves = stackalloc Move[256];
+        int legalRootMoves = LegalMoveGenerator.Generate(pos, rootMoves);
+        if (legalRootMoves == 0)
+        {
+            bool inCheck = Legality.IsInCheck(pos);
+            var terminal = new SearchResult
+            {
+                BestMove = default,
+                Score = inCheck ? -Mate : 0,
+                Depth = 0,
+                Nodes = 0,
+                Elapsed = sw.Elapsed,
+                RequestedDepth = limits.MaxDepth,
+                CompletedDepth = 0,
+                CompletedNormally = true,
+                Status = inCheck ? "Checkmate" : "Stalemate",
+            };
+            onIteration?.Invoke(terminal);
+            return terminal;
+        }
+
+        if (pos.HalfmoveClock >= 100 || IsInsufficientMaterial(pos) ||
+            IsRepetitionDraw(repetition, gameHistoryCount, pos.HalfmoveClock))
+        {
+            var draw = new SearchResult
+            {
+                BestMove = rootMoves[0],
+                Score = 0,
+                Depth = 0,
+                Nodes = 0,
+                Elapsed = sw.Elapsed,
+                RequestedDepth = limits.MaxDepth,
+                CompletedDepth = 0,
+                CompletedNormally = true,
+                Status = "Draw",
+            };
+            onIteration?.Invoke(draw);
+            return draw;
+        }
 
         // Depth 0 means quiescence only.
         if (limits.MaxDepth <= 0)
@@ -99,6 +146,7 @@ public static partial class Search
                 BestMove = FindFallbackMove(pos),
                 Score = score,
                 Depth = 0,
+                SelDepth = _selDepth,
                 Nodes = nodes,
                 RequestedDepth = 0,
                 CompletedDepth = 0,
@@ -165,6 +213,7 @@ public static partial class Search
                     BestMove = iterationBest,
                     Score = score,
                     Depth = depth,
+                    SelDepth = _selDepth,
                     Nodes = nodes,
                     Elapsed = sw.Elapsed,
                     PrincipalVariation = BuildPrincipalVariation(pos, iterationBest),
@@ -180,6 +229,7 @@ public static partial class Search
                 best.BestMove = iterationBest;
                 best.Score = score;
                 best.Depth = depth;
+                best.SelDepth = _selDepth;
                 best.Nodes = nodes;
                 best.PrincipalVariation = result.PrincipalVariation;
                 best.RequestedDepth = limits.MaxDepth;
@@ -194,6 +244,13 @@ public static partial class Search
                 // new iterations. The hard limit is enforced inside the search.
                 if (limits.SoftLimit is TimeSpan soft && sw.Elapsed >= soft)
                     break;
+
+                // Once a forced mate has been proven, deeper iterations cannot
+                // find a shorter mate (a shorter mate would already fit within
+                // this iteration's depth). Stopping avoids reporting depth 256
+                // for a trivial mate.
+                if (IsMateScore(score) && depth >= Mate - Math.Abs(score))
+                    break;
             }
         }
         catch (OperationCanceledException)
@@ -206,6 +263,7 @@ public static partial class Search
         best.BestMove = bestMove != default ? bestMove : FindFallbackMove(pos);
         best.Score = bestScore == -Infinity ? 0 : bestScore;
         best.Nodes = nodes;
+        best.SelDepth = _selDepth;
         best.RequestedDepth = limits.MaxDepth;
         best.CompletedDepth = completedDepth;
         best.CompletedNormally = completedNormally;
@@ -214,6 +272,22 @@ public static partial class Search
         best.QSearchNodes = _qSearchNodes;
         best.Status = completedNormally ? "Completed" : "Interrupted";
         return best;
+    }
+
+    /// <summary>
+    /// Record the deepest ply reached by any search line, including quiescence
+    /// and check extensions. This is the UCI <c>seldepth</c> value.
+    /// </summary>
+    internal static void RecordPly(int ply)
+    {
+        int current = Volatile.Read(ref _selDepth);
+        while (ply > current)
+        {
+            int observed = Interlocked.CompareExchange(ref _selDepth, ply, current);
+            if (observed == current)
+                break;
+            current = observed;
+        }
     }
 
     private static List<ulong> BuildRepetition(IReadOnlyList<ulong>? gameHistory, Position pos)
@@ -339,7 +413,7 @@ public static partial class Search
                pos.Pieces[(int)Piece.BlackQueen] != 0;
     }
 
-    private static bool IsInsufficientMaterial(Position pos)
+    internal static bool IsInsufficientMaterial(Position pos)
     {
         if (pos.Pieces[(int)Piece.WhitePawn] != 0 || pos.Pieces[(int)Piece.BlackPawn] != 0 ||
             pos.Pieces[(int)Piece.WhiteRook] != 0 || pos.Pieces[(int)Piece.BlackRook] != 0 ||
@@ -394,9 +468,8 @@ public static partial class Search
     /// </summary>
     public static int SearchPosition(Position pos, int depth)
     {
-        // Fixed-depth searches are used by tests and benchmarks where results
-        // must not depend on a previous search. UCI searches keep the table.
-        Table.Clear();
+        // SearchLimits.Depth clears the table so fixed-depth results do not
+        // depend on a previous search; timed searches keep it across moves.
         var limits = SearchLimits.Depth(depth);
         return Think(pos, limits).Score;
     }

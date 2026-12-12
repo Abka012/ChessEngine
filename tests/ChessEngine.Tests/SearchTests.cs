@@ -2,11 +2,13 @@ namespace ChessEngine.Tests;
 
 public class SearchTests
 {
+    // Scores are pinned to the current evaluation terms. They changed when
+    // holes stopped counting occupied squares and were scaled by game phase.
     [Theory]
-    [InlineData("q3k3/8/8/8/8/8/8/R3K3 w - - 0 1", 809)]
-    [InlineData("4k3/3p4/8/8/8/8/8/3QK3 w - - 0 1", 867)]
-    [InlineData("k7/4P3/8/8/8/8/8/4K3 w - - 0 1", 1056)]
-    [InlineData("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1", -155)]
+    [InlineData("q3k3/8/8/8/8/8/8/R3K3 w - - 0 1", 664)]
+    [InlineData("4k3/3p4/8/8/8/8/8/3QK3 w - - 0 1", 844)]
+    [InlineData("k7/4P3/8/8/8/8/8/4K3 w - - 0 1", 1049)]
+    [InlineData("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1", -115)]
     public void Quiescence_ReturnsExpectedScore(string fen, int expected)
     {
         Position pos = Fen.Parse(fen);
@@ -21,8 +23,8 @@ public class SearchTests
     }
 
     [Theory]
-    [InlineData(1, 155)]
-    [InlineData(2, 155)]
+    [InlineData(1, 140)]
+    [InlineData(2, 135)]
     [InlineData(3, 160)]
     [InlineData(4, 160)]
     public void Search_ReturnsExpectedScoreAtDepth(int depth, int expected)

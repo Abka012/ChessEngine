@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ChessEngine.Pgn;
 
 /// <summary>
@@ -32,6 +33,20 @@ public sealed class MatchResult
             return 400.0 * Math.Log10(score / (1.0 - score));
         }
     }
+
+    /// <summary>Minimum number of games for a reliable Elo estimate.</summary>
+    public const int MinGamesForElo = 10;
+
+    /// <summary>Whether the Elo estimate is based on enough games to be meaningful.</summary>
+    public bool EloIsReliable => TotalGames >= MinGamesForElo;
+
+    /// <summary>
+    /// Whether the score permits a finite Elo estimate. A shutout (0 or 100%)
+    /// has no finite rating difference; reporting a clamp such as -3600 would
+    /// look like a measurement rather than the mathematical limit it is.
+    /// </summary>
+    public bool EloIsDefined => TotalGames > 0 &&
+        EngineAScore > 0 && EngineAScore < TotalGames;
 
     /// <summary>Approximate 95% confidence half-width on the Elo estimate.</summary>
     public double EloConfidenceInterval
@@ -75,6 +90,14 @@ public sealed class MatchResult
     public int EngineABookMoves { get; set; }
     /// <summary>Number of book moves played by Engine B (excluded from search averages).</summary>
     public int EngineBBookMoves { get; set; }
+
+    /// <summary>Aggregated search statistics for Engine A.</summary>
+    public SearchStatsSummary EngineAStats { get; set; } = new();
+    /// <summary>Aggregated search statistics for Engine B.</summary>
+    public SearchStatsSummary EngineBStats { get; set; } = new();
+
+    /// <summary>Per-move diagnostics from every game in the match.</summary>
+    public List<MatchMoveStats> MoveStats { get; } = new();
 }
 
 /// <summary>
@@ -97,6 +120,20 @@ public sealed class MatchConfig
     public int MoveTimeMs { get; set; } = 1000;
     public int ClockBaseMs { get; set; } = 300_000;
     public int ClockIncrementMs { get; set; } = 0;
+
+    /// <summary>
+    /// Safety margin (in milliseconds) subtracted from the time each engine is
+    /// willing to spend. The same value is sent to both engines so they receive
+    /// equivalent match-level clock conditions.
+    /// </summary>
+    public int MoveOverheadMs { get; set; } = 10;
+
+    /// <summary>
+    /// Time-allocation parameters sent to our engine for clock matches. The
+    /// defaults are a starting point and can be overridden per match.
+    /// </summary>
+    public TimeManagementOptions TimeManagement { get; set; } = new();
+
     public int Games { get; set; } = 2;
     public bool SwapColors { get; set; } = true;
     public int Concurrency { get; set; } = 1;
@@ -116,8 +153,23 @@ public sealed class MatchConfig
     public int OurHashMB { get; set; } = 16;
     public int StockfishHashMB { get; set; } = 16;
 
+    /// <summary>Enable our engine's opening book during the match.</summary>
+    public bool UseOpeningBook { get; set; } = true;
+
+    /// <summary>Optional seed for reproducible opening book selection.</summary>
+    public int? BookSeed { get; set; }
+
+    /// <summary>Maximum ply at which the opening book is consulted.</summary>
+    public int BookMaxPly { get; set; } = 30;
+
+    /// <summary>Opening book selection variety (0=highest weight, 1=fully weighted random).</summary>
+    public double BookVariety { get; set; } = 0.3;
+
     /// <summary>Print each game's FEN/PGN while the match runs.</summary>
     public bool PrintGames { get; set; } = true;
+
+    /// <summary>Print one diagnostic line per played move.</summary>
+    public bool PrintMoveStats { get; set; }
 
     /// <summary>Stop the match when the SPRT reaches a decision.</summary>
     public bool UseSprt { get; set; }
@@ -129,10 +181,18 @@ public sealed class MatchConfig
 
     /// <summary>
     /// Opening FENs to start games from. When null, the built-in balanced
-    /// opening set is used. With color swapping, each opening is played once
-    /// with each color.
+    /// opening set is used.
     /// </summary>
     public IReadOnlyList<string>? Openings { get; set; }
+
+    /// <summary>How openings are assigned across games.</summary>
+    public OpeningScheduleMode OpeningMode { get; set; } = OpeningScheduleMode.Variety;
+
+    /// <summary>
+    /// Optional seed for reproducible opening schedules. Null uses a fresh
+    /// random schedule for each match.
+    /// </summary>
+    public int? OpeningSeed { get; set; }
 }
 
 public static class MatchRunner
@@ -156,7 +216,7 @@ public static class MatchRunner
         "rnbqkb1r/ppp2ppp/3p1n2/4N3/4P3/8/PPPP1PPP/RNBQKB1R w KQkq - 0 4",
         "rnbqkbnr/pppp1p1p/8/6p1/4Pp2/5N2/PPPP2PP/RNBQKB1R w KQkq - 0 4",
         "rnbqkb1r/pppp2pp/4pn2/5p2/3P4/6P1/PPP1PPBP/RNBQK1NR w KQkq - 0 4",
-        "rnbqkb1r/ppp2ppp/5n2/3pp3/2P5/2N3P1/PP1PPP1P/R1BQKBNR w KQkq - 0 4",
+        "rnbqkb1r/ppp2ppp/5n2/3pp3/2P5/2N3P1/PP1PPP1P/R1BQKBNR w KQkq e6 0 4",
         "r1bqkbnr/pppp1ppp/2n5/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 4",
         "rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/5N2/PP2PPPP/RNBQKB1R w KQkq - 2 4",
         "rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/5N2/PP2PPPP/RNBQKB1R w KQkq - 2 4",
@@ -182,8 +242,8 @@ public static class MatchRunner
     {
         // 0: Scotch Game: 1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4
         new[] { "e2e4", "e7e5", "g1f3", "b8c6", "d2d4", "e5d4" },
-        // 1: Bishop's Opening — history not verified against FEN
-        null,
+        // 1: Ruy Lopez: 1.e4 e5 2.Nf3 Nc6 3.Bb5 a6
+        new[] { "e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6" },
         // 2: Italian Game: 1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5
         new[] { "e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5" },
         // 3: Queen's Gambit Declined: 1.d4 d5 2.c4 e6 3.Nf3 Nf6
@@ -194,18 +254,18 @@ public static class MatchRunner
         new[] { "e2e4", "d7d5", "e4d5", "d8d5", "b1c3", "d5d8" },
         // 6: Caro-Kann: 1.e4 c6 2.d4 d5 3.Nc3 dxe4 4.Nxe4
         new[] { "e2e4", "c7c6", "d2d4", "d7d5", "b1c3", "d5e4" },
-        // 7: Alekhine — history not verified against FEN (sequence had illegal repeats)
-        null,
-        // 8: Nimzo-Indian — history not verified against FEN
-        null,
-        // 9: Two Knights — history not verified against FEN
-        null,
-        // 10: Pirc — history not verified against FEN
-        null,
-        // 11: Modern — history not verified against FEN
-        null,
-        // 12: French Tarrasch — history not verified against FEN
-        null,
+        // 7: Scandinavian: 1.e4 d5 2.exd5 Qxd5 3.Nc3 Qa5
+        new[] { "e2e4", "d7d5", "e4d5", "d8d5", "b1c3", "d5a5" },
+        // 8: Queen's Pawn: 1.d4 d5 2.Nf3 Nf6 3.Bf4 e6
+        new[] { "d2d4", "d7d5", "g1f3", "g8f6", "c1f4", "e7e6" },
+        // 9: Petrov: 1.e4 e5 2.Nf3 Nf6 3.Nxe5 d6
+        new[] { "e2e4", "e7e5", "g1f3", "g8f6", "f3e5", "d7d6" },
+        // 10: King's Gambit: 1.e4 e5 2.f4 g5 3.Nf3 exf4
+        new[] { "e2e4", "e7e5", "f2f4", "g7g5", "g1f3", "e5f4" },
+        // 11: Dutch: 1.d4 f5 2.g3 Nf6 3.Bg2 e6
+        new[] { "d2d4", "f7f5", "g2g3", "g8f6", "f1g2", "e7e6" },
+        // 12: English: 1.c4 d5 2.Nc3 Nf6 3.g3 e5
+        new[] { "c2c4", "d7d5", "b1c3", "g8f6", "g2g3", "e7e5" },
         // 13: Scotch Game (same as 0)
         new[] { "e2e4", "e7e5", "g1f3", "b8c6", "d2d4", "e5d4" },
         // 14: Queen's Gambit: 1.d4 d5 2.c4 e6 3.Nf3 Nf6
@@ -236,29 +296,10 @@ public static class MatchRunner
             EngineBName = string.IsNullOrWhiteSpace(config.OpponentPath) ? "Stockfish" : "Opponent",
         };
 
-        var games = Enumerable.Range(0, config.Games).Select(i =>
-        {
-            string[] openings = config.Openings is { Count: > 0 }
-                ? config.Openings.ToArray()
-                : DefaultOpenings;
-            int openingIndex = (config.SwapColors ? i / 2 : i) % openings.Length;
-            string opening = openings[openingIndex];
-            string[]? openingMoves = config.Openings is null
-                ? DefaultOpeningMoves[openingIndex]?.ToArray()
-                : null;
-            return (index: i, engineAWhite: config.SwapColors ? (i % 2 == 0) : true,
-                    opening, openingMoves);
-        }).ToList();
+        List<PlannedGame> games = OpeningSchedule.Build(config);
 
         var lockObj = new object();
         int completed = 0;
-        // Accumulators for search statistics across all games.
-        // Book moves (IsBookMove) are excluded from depth/node/NPS/time averages
-        // and counted separately.
-        double engineADepthSum = 0, engineANodesSum = 0, engineATimeSum = 0, engineATTHitsSum = 0;
-        double engineBDepthSum = 0, engineBNodesSum = 0, engineBTimeSum = 0, engineBTTHitsSum = 0;
-        int engineAGames = 0, engineBGames = 0;
-        int engineABookMoves = 0, engineBBookMoves = 0;
 
         using var cts = new CancellationTokenSource();
 
@@ -277,7 +318,12 @@ public static class MatchRunner
                         opponentPath, opponentArgs, config.StockfishHashMB,
                         config.Mode, config.Depth, config.MoveTimeMs,
                         config.ClockBaseMs, config.ClockIncrementMs,
-                        config.MoveCap, game.engineAWhite, game.opening, game.openingMoves);
+                        config.MoveOverheadMs, config.TimeManagement,
+                        config.UseOpeningBook,
+                        config.OpeningSeed is { } seed ? unchecked(seed + game.Index) : null,
+                        config.BookMaxPly,
+                        config.BookVariety,
+                        config.MoveCap, game.EngineAWhite, game.StartFen, game.OpeningMoves, game.Index);
 
                     lock (lockObj)
                     {
@@ -288,6 +334,8 @@ public static class MatchRunner
                         int completedNow = ++completed;
                         Console.WriteLine($"  Game {completedNow}/{config.Games}: {outcome.ResultString} " +
                             $"({outcome.WhiteName} vs {outcome.BlackName})");
+
+                        Console.Write(MatchReport.FormatGameStatistics(outcome));
 
                         if (config.PrintGames)
                         {
@@ -310,49 +358,23 @@ public static class MatchRunner
 
                             if (!string.IsNullOrEmpty(outcome.Reason))
                                 Console.WriteLine($"  Reason: {outcome.Reason}");
-
-                            // Print per-game search statistics.
-                            if (outcome.WhiteStats is { } ws)
-                                Console.WriteLine($"  White stats: depth {ws.Depth} nodes {ws.Nodes} nps {ws.Nps} time {ws.TimeMs:F2}ms tbhits 0 book={ws.IsBookMove}");
-                            if (outcome.BlackStats is { } bs)
-                                Console.WriteLine($"  Black stats: depth {bs.Depth} nodes {bs.Nodes} nps {bs.Nps} time {bs.TimeMs:F2}ms tbhits 0 book={bs.IsBookMove}");
                         }
 
-                        // Aggregate search statistics by engine (A or B).
-                        if (game.engineAWhite)
+                        if (config.PrintMoveStats)
+                        {
+                            foreach (MatchMoveStats move in outcome.MoveStats)
+                                PrintMoveStats(move);
+                        }
+
+                        // Record the outcome and aggregate every non-book move,
+                        // not just the last move of the game.
+                        if (game.EngineAWhite)
                         {
                             result.EngineAName = outcome.WhiteName;
                             result.EngineBName = outcome.BlackName;
                             if (outcome.WhiteWin) result.EngineAWins++;
                             else if (outcome.Draw) result.Draws++;
                             else result.EngineBWins++;
-
-                            if (outcome.WhiteStats is { } ws)
-                            {
-                                if (ws.IsBookMove)
-                                    engineABookMoves++;
-                                else
-                                {
-                                    engineADepthSum += ws.Depth;
-                                    engineANodesSum += ws.Nodes;
-                                    engineATimeSum += ws.TimeMs;
-                                    engineATTHitsSum += ws.TThits;
-                                    engineAGames++;
-                                }
-                            }
-                            if (outcome.BlackStats is { } bs)
-                            {
-                                if (bs.IsBookMove)
-                                    engineBBookMoves++;
-                                else
-                                {
-                                    engineBDepthSum += bs.Depth;
-                                    engineBNodesSum += bs.Nodes;
-                                    engineBTimeSum += bs.TimeMs;
-                                    engineBTTHitsSum += bs.TThits;
-                                    engineBGames++;
-                                }
-                            }
                         }
                         else
                         {
@@ -361,34 +383,9 @@ public static class MatchRunner
                             if (outcome.BlackWin) result.EngineAWins++;
                             else if (outcome.Draw) result.Draws++;
                             else result.EngineBWins++;
-
-                            if (outcome.BlackStats is { } bs)
-                            {
-                                if (bs.IsBookMove)
-                                    engineABookMoves++;
-                                else
-                                {
-                                    engineADepthSum += bs.Depth;
-                                    engineANodesSum += bs.Nodes;
-                                    engineATimeSum += bs.TimeMs;
-                                    engineATTHitsSum += bs.TThits;
-                                    engineAGames++;
-                                }
-                            }
-                            if (outcome.WhiteStats is { } ws)
-                            {
-                                if (ws.IsBookMove)
-                                    engineBBookMoves++;
-                                else
-                                {
-                                    engineBDepthSum += ws.Depth;
-                                    engineBNodesSum += ws.Nodes;
-                                    engineBTimeSum += ws.TimeMs;
-                                    engineBTTHitsSum += ws.TThits;
-                                    engineBGames++;
-                                }
-                            }
                         }
+
+                        result.MoveStats.AddRange(outcome.MoveStats);
 
                         UpdateSprt(result, config, cts, force: false);
                     }
@@ -402,30 +399,76 @@ public static class MatchRunner
         if (config.UseSprt)
             UpdateSprt(result, config, cts, force: true);
 
-        // Compute average statistics.
-        if (engineAGames > 0)
-        {
-            result.EngineAAvgDepth = engineADepthSum / engineAGames;
-            result.EngineAAvgNodes = engineANodesSum / engineAGames;
-            // NPS = total nodes / total time (not average of per-game NPS).
-            result.EngineAAvgNps = engineATimeSum > 0
-                ? engineANodesSum / (engineATimeSum / 1000.0)
-                : 0;
-            result.EngineAAvgTimeMs = engineATimeSum / engineAGames;
-            result.EngineAAvgTTHits = engineATTHitsSum / engineAGames;
-        }
-        if (engineBGames > 0)
-        {
-            result.EngineBAvgDepth = engineBDepthSum / engineBGames;
-            result.EngineBAvgNodes = engineBNodesSum / engineBGames;
-            result.EngineBAvgNps = engineBTimeSum > 0
-                ? engineBNodesSum / (engineBTimeSum / 1000.0)
-                : 0;
-            result.EngineBAvgTimeMs = engineBTimeSum / engineBGames;
-            result.EngineBAvgTTHits = engineBTTHitsSum / engineBGames;
-        }
-
+        ComputeAverageStats(result);
         return result;
+    }
+
+    /// <summary>
+    /// Aggregate search statistics over every non-book move in the match.
+    /// Book moves are counted separately and excluded from depth/nodes/NPS/time
+    /// averages. This is internal so it can be tested without launching an
+    /// engine process.
+    /// </summary>
+    internal static void ComputeAverageStats(MatchResult result)
+    {
+        result.EngineAStats = SearchStatsAccumulator.Summarize(
+            result.MoveStats.Where(move => move.IsEngineA));
+        result.EngineBStats = SearchStatsAccumulator.Summarize(
+            result.MoveStats.Where(move => !move.IsEngineA));
+
+        result.EngineABookMoves = result.EngineAStats.BookMoves;
+        result.EngineBBookMoves = result.EngineBStats.BookMoves;
+
+        if (result.EngineAStats.SearchedMoves > 0)
+        {
+            result.EngineAAvgDepth = result.EngineAStats.AverageCompletedDepth;
+            result.EngineAAvgNodes = result.EngineAStats.AverageNodesPerMove;
+            // NPS = total nodes / total time (not average of per-game NPS).
+            result.EngineAAvgNps = result.EngineAStats.Nps;
+            result.EngineAAvgTimeMs = result.EngineAStats.AverageSearchTimeMs;
+            result.EngineAAvgTTHits = result.EngineAStats.AverageTTHitsPerMove;
+        }
+        if (result.EngineBStats.SearchedMoves > 0)
+        {
+            result.EngineBAvgDepth = result.EngineBStats.AverageCompletedDepth;
+            result.EngineBAvgNodes = result.EngineBStats.AverageNodesPerMove;
+            result.EngineBAvgNps = result.EngineBStats.Nps;
+            result.EngineBAvgTimeMs = result.EngineBStats.AverageSearchTimeMs;
+            result.EngineBAvgTTHits = result.EngineBStats.AverageTTHitsPerMove;
+        }
+    }
+
+    /// <summary>
+    /// Depth target to record for a move. Clock and move-time searches have no
+    /// requested depth (the engine's internal maximum is only a safety cap), so
+    /// reporting it as a target would make every move look like it fell short.
+    /// </summary>
+    internal static int RequestedDepthFor(MatchMode mode, int configuredDepth,
+        int engineRequestedDepth)
+    {
+        if (mode != MatchMode.FixedDepth)
+            return 0;
+
+        return engineRequestedDepth > 0 ? engineRequestedDepth : configuredDepth;
+    }
+
+    private static void PrintMoveStats(MatchMoveStats move)
+    {
+        string moveNumber = move.WhiteToMove
+            ? $"{move.MoveNumber}."
+            : $"{move.MoveNumber}...";
+        string clock = move.ClockBeforeMs is int before && move.ClockAfterMs is int after
+            ? $" clock {before}->{after}ms"
+            : "";
+        string depth = move.RequestedDepth > 0
+            ? $"depth {move.CompletedDepth}/{move.RequestedDepth}"
+            : $"depth {move.CompletedDepth}";
+        Console.WriteLine(
+            $"    {moveNumber,-5} {move.Side,-5} {move.EngineName}: {move.MoveUci} " +
+            $"{depth} " +
+            $"seldepth {move.SelDepth} nodes {move.Nodes} " +
+            $"time {move.ElapsedMs:F2}ms search {move.SearchTimeMs:F2}ms nps {move.Nps} " +
+            $"tt {move.TThits} status {move.Status} book={move.IsBookMove}{clock}");
     }
 
     private static void UpdateSprt(MatchResult result, MatchConfig config,
@@ -535,12 +578,50 @@ public static class MatchRunner
         }
     }
 
+    private static void ConfigureEngine(UciEngine engine, int hashMB, int overheadMs,
+        TimeManagementOptions timeManagement, bool useOpeningBook,
+        int? bookSeed, int bookMaxPly, double bookVariety)
+    {
+        // Hash and move overhead are standard UCI options. Both engines receive
+        // the same overhead so their clock conditions are equivalent.
+        engine.SetOption("Hash", hashMB.ToString());
+        engine.SetOption("Threads", "1");
+        engine.SetOption("Move Overhead", overheadMs.ToString());
+
+        // Our custom time-management and book options are only meaningful for
+        // our engine; do not send them to Stockfish or other opponents.
+        if (engine.EngineName.Equals("ChessEngine", StringComparison.OrdinalIgnoreCase))
+        {
+            engine.SetOption("Time Horizon", Math.Max(1, timeManagement.HorizonMoves).ToString());
+            engine.SetOption("Time Fraction",
+                Math.Clamp((int)Math.Round(timeManagement.MaxTimeFraction * 100), 1, 100).ToString());
+            engine.SetOption("Hard Time Multiplier",
+                Math.Clamp((int)Math.Round(timeManagement.HardMultiplier * 100), 100, 500).ToString());
+            engine.SetOption("Increment Fraction",
+                Math.Clamp((int)Math.Round(timeManagement.IncrementFraction * 100), 0, 100).ToString());
+            engine.SetOption("Min Think Time", Math.Max(0, timeManagement.MinThinkMs).ToString());
+            engine.SetOption("Opening Book", useOpeningBook ? "true" : "false");
+            engine.SetOption("Search Statistics", "true");
+
+            // Book seed 0 means random; positive values are reproducible.
+            if (bookSeed is int seed && seed > 0)
+                engine.SetOption("Book Seed", seed.ToString());
+            engine.SetOption("Book Max Ply", Math.Max(0, bookMaxPly).ToString());
+            engine.SetOption("Book Variety",
+                Math.Clamp((int)Math.Round(bookVariety * 10), 0, 10).ToString());
+        }
+
+        engine.IsReadySync();
+    }
+
     private static MatchGameOutcome PlayGame(
         string enginePath, string engineArgs, int ourHashMB,
         string opponentPath, string? opponentArgs, int opponentHashMB,
         MatchMode mode, int depth, int moveTimeMs,
-        int clockBaseMs, int clockIncrementMs,
-        int moveCap, bool engineAWhite, string startFen, string[]? openingMoves)
+        int clockBaseMs, int clockIncrementMs, int moveOverheadMs,
+        TimeManagementOptions timeManagement, bool useOpeningBook,
+        int? bookSeed, int bookMaxPly, double bookVariety,
+        int moveCap, bool engineAWhite, string startFen, string[]? openingMoves, int gameIndex)
     {
         var outcome = new MatchGameOutcome
         {
@@ -573,15 +654,19 @@ public static class MatchRunner
         using var engineA = new UciEngine(enginePath, engineArgs);
         using var engineB = new UciEngine(opponentPath, opponentArgs);
 
+        int overheadMs = Math.Max(0, moveOverheadMs);
+
         engineA.Uci();
-        engineA.IsReadySync();
-        engineA.SetOption("Hash", ourHashMB.ToString());
-        engineA.SetOption("Threads", "1");
-        engineA.SetOption("Move Overhead", "50");
+        engineA.ExpectSearchStatistics =
+            engineA.EngineName.Equals("ChessEngine", StringComparison.OrdinalIgnoreCase);
+        ConfigureEngine(engineA, ourHashMB, overheadMs, timeManagement, useOpeningBook,
+            bookSeed, bookMaxPly, bookVariety);
 
         engineB.Uci();
-        engineB.IsReadySync();
-        engineB.SetOption("Hash", opponentHashMB.ToString());
+        engineB.ExpectSearchStatistics =
+            engineB.EngineName.Equals("ChessEngine", StringComparison.OrdinalIgnoreCase);
+        ConfigureEngine(engineB, opponentHashMB, overheadMs, timeManagement, useOpeningBook,
+            bookSeed, bookMaxPly, bookVariety);
 
         outcome.WhiteName = engineAWhite
             ? (engineA.EngineName.Length > 0 ? engineA.EngineName : "My Engine")
@@ -591,8 +676,9 @@ public static class MatchRunner
             : (engineA.EngineName.Length > 0 ? engineA.EngineName : "My Engine");
 
         Position pos = Fen.Parse(startFen);
-        int whiteClockMs = clockBaseMs;
-        int blackClockMs = clockBaseMs;
+        MatchClock? clock = mode == MatchMode.Clock
+            ? new MatchClock(clockBaseMs, clockIncrementMs)
+            : null;
 
         // Honor color swap: pick which engine actually plays White / Black.
         UciEngine whiteEngine = engineAWhite ? engineA : engineB;
@@ -606,49 +692,137 @@ public static class MatchRunner
             bool whiteToMove = pos.WhiteToMove;
             UciEngine engine = whiteToMove ? whiteEngine : blackEngine;
             bool movingIsEngineA = ReferenceEquals(engine, engineA);
+            int moveNumber = pos.FullmoveNumber;
 
-            int myClock = whiteToMove ? whiteClockMs : blackClockMs;
-            int opponentClock = whiteToMove ? blackClockMs : whiteClockMs;
+            int? clockBeforeMs = clock?.Remaining(whiteToMove);
+            GoClockFields fields = clock?.GoFields() ?? default;
 
-            DateTime t0 = DateTime.Now;
+            var moveStats = new UciEngine.SearchStats();
+            var moveTimer = Stopwatch.StartNew();
+
+            // Every completed or failed attempt gets a diagnostic record so the
+            // match log never silently drops a move.
+            void RecordMove(string uci, string status, double elapsedMs,
+                int? clockAfterMs, bool isBookMove, bool flagged)
+            {
+                int requested = RequestedDepthFor(mode, depth, moveStats.RequestedDepth);
+                int completed = moveStats.CompletedDepth >= 0
+                    ? moveStats.CompletedDepth
+                    : moveStats.Depth;
+                long nps = moveStats.Nps > 0
+                    ? moveStats.Nps
+                    : (elapsedMs > 0
+                        ? (long)(moveStats.Nodes / (elapsedMs / 1000.0))
+                        : 0);
+                outcome.MoveStats.Add(new MatchMoveStats
+                {
+                    MoveNumber = moveNumber,
+                    WhiteToMove = whiteToMove,
+                    IsEngineA = movingIsEngineA,
+                    EngineName = engine.EngineName,
+                    MoveUci = uci,
+                    RequestedDepth = requested,
+                    CompletedDepth = completed,
+                    SelDepth = moveStats.SelDepth,
+                    Nodes = moveStats.Nodes,
+                    ElapsedMs = elapsedMs,
+                    SearchTimeMs = moveStats.TimeMs,
+                    Nps = nps,
+                    TThits = moveStats.TThits,
+                    TTHitsAvailable = moveStats.HasStatisticsBlock,
+                    StatisticsBlockAvailable = moveStats.HasStatisticsBlock,
+                    Status = status,
+                    ClockBeforeMs = clockBeforeMs,
+                    ClockAfterMs = clockAfterMs,
+                    IsBookMove = isBookMove,
+                    Flagged = flagged,
+                });
+            }
+
             string bestmoveLine;
             try
             {
-                var whiteStats = new UciEngine.SearchStats();
-                var blackStats = new UciEngine.SearchStats();
-                bestmoveLine = engine.Go(Fen.Write(pos),
+                bestmoveLine = engine.Go(startFen,
                     depth: mode == MatchMode.FixedDepth ? depth : null,
                     movetime: mode == MatchMode.MoveTime ? moveTimeMs : null,
-                    wtime: mode == MatchMode.Clock ? myClock : null,
-                    btime: mode == MatchMode.Clock ? opponentClock : null,
-                    winc: mode == MatchMode.Clock ? clockIncrementMs : null,
-                    binc: mode == MatchMode.Clock ? clockIncrementMs : null,
-                    stats: whiteToMove ? whiteStats : blackStats);
-
-                // Record statistics for the engine that just moved.
-                if (whiteToMove)
-                    outcome.WhiteStats = whiteStats;
-                else
-                    outcome.BlackStats = blackStats;
+                    wtime: clock is not null ? fields.Wtime : null,
+                    btime: clock is not null ? fields.Btime : null,
+                    winc: clock is not null ? fields.Winc : null,
+                    binc: clock is not null ? fields.Binc : null,
+                    stats: moveStats,
+                    moves: outcome.Moves,
+                    whiteToMove: whiteToMove,
+                    timeOptions: timeManagement);
             }
             catch (Exception ex)
             {
-                // Engine failed to respond (timeout/crash) — opponent wins.
+                moveTimer.Stop();
+                // Engine failed to respond (timeout/crash) — opponent wins, but
+                // keep the diagnostics that arrived before the failure.
+                RecordMove("", ex is TimeoutException ? "Timeout" : "Engine error",
+                    moveTimer.Elapsed.TotalMilliseconds, clockBeforeMs, false, false);
                 string result = whiteToMove ? "0-1" : "1-0";
                 MatchAdjudicator.RecordFinish(outcome, result, pos, ply, $"engine error: {ex.Message}");
                 return outcome;
             }
+            finally
+            {
+                moveTimer.Stop();
+            }
 
-            int elapsedMs = (int)(DateTime.Now - t0).TotalMilliseconds;
+            double elapsedMs = moveStats.WallTimeMs > 0
+                ? moveStats.WallTimeMs
+                : moveTimer.Elapsed.TotalMilliseconds;
 
-            string[] parts = bestmoveLine.Split(' ');
-            string moveUci = parts[0];
+            string[] parts = bestmoveLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            string moveUci = parts.Length > 0 ? parts[0] : "0000";
 
             Move move;
             if (!Move.TryFromUci(moveUci, pos, out move))
             {
+                // A terminal root reports bestmove 0000 with a terminal status;
+                // adjudicate it instead of treating it as an illegal move.
+                string? terminalNow = MatchAdjudicator.CheckTerminal(pos, repetition);
+                if (moveUci == "0000" && terminalNow is not null)
+                {
+                    RecordMove(moveUci,
+                        string.IsNullOrEmpty(moveStats.Status) ? "Terminal" : moveStats.Status,
+                        elapsedMs, clockBeforeMs, false, false);
+                    MatchAdjudicator.RecordFinish(outcome, terminalNow, pos, ply, null);
+                    return outcome;
+                }
+
+                RecordMove(moveUci, "Illegal move", elapsedMs, clockBeforeMs,
+                    moveStats.IsBookMove, false);
                 string result = whiteToMove ? "0-1" : "1-0";
                 MatchAdjudicator.RecordFinish(outcome, result, pos, ply, "illegal move");
+                return outcome;
+            }
+
+            // Clock bookkeeping uses the real elapsed wall time. A move made
+            // after the clock reached zero is a flag fall; the increment is
+            // applied only after an in-time move and never rescues an overspend.
+            bool flagged = false;
+            int? clockAfterMs = clockBeforeMs;
+            if (clock is not null)
+            {
+                flagged = clock.ApplyMove(whiteToMove, elapsedMs, out int remaining);
+                clockAfterMs = remaining;
+            }
+
+            string status = flagged
+                ? "Flagged"
+                : moveStats.IsBookMove
+                    ? "Book"
+                    : (string.IsNullOrEmpty(moveStats.Status) ? "Completed" : moveStats.Status);
+            RecordMove(moveUci, status, elapsedMs, clockAfterMs,
+                moveStats.IsBookMove, flagged);
+
+            if (flagged)
+            {
+                MatchAdjudicator.RecordFinish(outcome,
+                    whiteToMove ? "0-1" : "1-0", pos, ply,
+                    whiteToMove ? "white flagged" : "black flagged");
                 return outcome;
             }
 
@@ -657,29 +831,6 @@ public static class MatchRunner
 
             // Record repetition for the new position (before terminal check).
             MatchAdjudicator.RecordRepetition(repetition, pos);
-
-            // Clock bookkeeping (actual elapsed time).
-            if (mode == MatchMode.Clock)
-            {
-                if (whiteToMove)
-                {
-                    whiteClockMs = Math.Max(0, whiteClockMs - elapsedMs + clockIncrementMs);
-                    if (whiteClockMs <= 0 && clockIncrementMs == 0)
-                    {
-                        MatchAdjudicator.RecordFinish(outcome, "0-1", pos, ply, "white flagged");
-                        return outcome;
-                    }
-                }
-                else
-                {
-                    blackClockMs = Math.Max(0, blackClockMs - elapsedMs + clockIncrementMs);
-                    if (blackClockMs <= 0 && clockIncrementMs == 0)
-                    {
-                        MatchAdjudicator.RecordFinish(outcome, "1-0", pos, ply, "black flagged");
-                        return outcome;
-                    }
-                }
-            }
 
             // Adjudication.
             string? terminal = MatchAdjudicator.CheckTerminal(pos, repetition);

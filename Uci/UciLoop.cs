@@ -11,7 +11,9 @@ public static partial class UciLoop
 
     private static Position _position = Fen.Parse(Fen.Initial);
     private static int _threads = 1;
-    private static int _moveOverheadMs = 50;
+    private static int _moveOverheadMs = 10;
+    private static bool _sendSearchStatistics;
+    private static readonly TimeManagementOptions _timeOptions = new();
 
     // Polyglot keys of the game so far (including the current position), used
     // for repetition detection during search.
@@ -84,11 +86,17 @@ public static partial class UciLoop
                 Send("id author " + EngineAuthor);
                 Send("option name Hash type spin default 32 min 1 max 1024");
                 Send("option name Threads type spin default 1 min 1 max 128");
-                Send("option name Move Overhead type spin default 50 min 0 max 5000");
+                Send("option name Move Overhead type spin default 10 min 0 max 5000");
+                Send("option name Time Horizon type spin default 50 min 1 max 1000");
+                Send("option name Time Fraction type spin default 5 min 1 max 100");
+                Send("option name Hard Time Multiplier type spin default 160 min 100 max 500");
+                Send("option name Increment Fraction type spin default 75 min 0 max 100");
+                Send("option name Min Think Time type spin default 10 min 0 max 5000");
                 Send("option name Opening Book type check default true");
                 Send("option name Book Max Ply type spin default 30 min 0 max 100");
                 Send("option name Book Variety type spin default 3 min 0 max 10");
                 Send("option name Book Seed type spin default 0 min 0 max 1000000");
+                Send("option name Search Statistics type check default false");
                 Send("uciok");
                 return true;
 
@@ -163,6 +171,26 @@ public static partial class UciLoop
                 if (int.TryParse(value, out int o) && o >= 0)
                     _moveOverheadMs = o;
                 break;
+            case "Time Horizon":
+                if (int.TryParse(value, out int horizon) && horizon > 0)
+                    _timeOptions.HorizonMoves = horizon;
+                break;
+            case "Time Fraction":
+                if (int.TryParse(value, out int fraction) && fraction is >= 1 and <= 100)
+                    _timeOptions.MaxTimeFraction = fraction / 100.0;
+                break;
+            case "Hard Time Multiplier":
+                if (int.TryParse(value, out int hard) && hard is >= 100 and <= 500)
+                    _timeOptions.HardMultiplier = hard / 100.0;
+                break;
+            case "Increment Fraction":
+                if (int.TryParse(value, out int incFraction) && incFraction is >= 0 and <= 100)
+                    _timeOptions.IncrementFraction = incFraction / 100.0;
+                break;
+            case "Min Think Time":
+                if (int.TryParse(value, out int minThink) && minThink >= 0)
+                    _timeOptions.MinThinkMs = minThink;
+                break;
             case "Opening Book":
                 _bookEnabled = string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
                 break;
@@ -175,8 +203,14 @@ public static partial class UciLoop
                     _bookVariety = v / 10.0;
                 break;
             case "Book Seed":
-                if (int.TryParse(value, out int s) && s >= 0)
-                    _bookSeed = s;
+                if (int.TryParse(value, out int s))
+                    _bookSeed = s > 0 ? s : null; // 0 means random
+                if (_book is not null)
+                    _book.SetSeed(_bookSeed);
+                break;
+            case "Search Statistics":
+                _sendSearchStatistics = string.Equals(value, "true",
+                    StringComparison.OrdinalIgnoreCase);
                 break;
         }
     }
@@ -246,10 +280,12 @@ public static partial class UciLoop
         if (!GoParameters.TryParse(cmd, out var gp))
             return;
 
-        int myTimeMs = _position.WhiteToMove ? (gp.WtimeMs ?? 0) : (gp.BtimeMs ?? 0);
-        int opponentTimeMs = _position.WhiteToMove ? (gp.BtimeMs ?? 0) : (gp.WtimeMs ?? 0);
-        int myIncMs = _position.WhiteToMove ? (gp.WincMs ?? 0) : (gp.BincMs ?? 0);
-        int opponentIncMs = _position.WhiteToMove ? (gp.BincMs ?? 0) : (gp.WincMs ?? 0);
+        // Keep missing clock fields null: a "go depth N" or "go nodes N"
+        // command without clocks must not look like an expired (zero) clock.
+        int? myTimeMs = _position.WhiteToMove ? gp.WtimeMs : gp.BtimeMs;
+        int? opponentTimeMs = _position.WhiteToMove ? gp.BtimeMs : gp.WtimeMs;
+        int? myIncMs = _position.WhiteToMove ? gp.WincMs : gp.BincMs;
+        int? opponentIncMs = _position.WhiteToMove ? gp.BincMs : gp.WincMs;
 
         // Opening book: play a weighted-random book move when the position is in
         // the book. Falls back to search when the book has no entry (book line
@@ -275,20 +311,31 @@ public static partial class UciLoop
             {
                 lock (_searchLock)
                 {
-                    SendInfo(new SearchResult
+                    var bookResult = new SearchResult
                     {
+                        BestMove = p.move,
                         Depth = 0,
                         Score = 0,
                         Nodes = 1,
                         Elapsed = TimeSpan.Zero,
                         PrincipalVariation = p.move.ToUci(),
+                        RequestedDepth = 0,
+                        CompletedDepth = 0,
+                        CompletedNormally = true,
                         IsBookMove = true,
-                        Status = "Completed",
-                    });
+                        Status = "Book",
+                    };
+                    SendInfo(bookResult);
                     SendBestMove(p.move);
+                    if (_sendSearchStatistics)
+                        SendSearchStatistics(bookResult);
                 }
-                // Track the position we just moved to for duplicate avoidance.
-                _openingHistory.Add(_position.Hash);
+                // Track the position reached by the book move for duplicate
+                // avoidance. The next position command will rebuild the full
+                // history from the GUI.
+                Position afterBookMove = _position.Clone();
+                afterBookMove.MakeMove(p.move);
+                _openingHistory.Add(afterBookMove.Hash);
                 return;
             }
         }
@@ -301,7 +348,8 @@ public static partial class UciLoop
             myIncMs: myIncMs,
             opponentIncMs: opponentIncMs,
             movestogo: gp.Movestogo,
-            overheadMs: _moveOverheadMs);
+            overheadMs: _moveOverheadMs,
+            options: _timeOptions);
 
         if (gp.Nodes is long maxNodes)
             limits.MaxNodes = maxNodes;
@@ -316,6 +364,13 @@ public static partial class UciLoop
 
         limits.Threads = _threads;
         limits.GameHistory = _gameHistory;
+
+        // A pure depth-limited analysis search must not inherit transposition
+        // entries from earlier positions: those can change the chosen move at
+        // the same requested depth. Clock games keep the table across moves.
+        limits.ClearTable = gp.Depth is > 0 && gp.MovetimeMs is null &&
+            myTimeMs is null && opponentTimeMs is null &&
+            gp.Nodes is null && !gp.Infinite;
 
         var cts = new CancellationTokenSource();
         limits.Token = cts.Token;
@@ -345,7 +400,8 @@ public static partial class UciLoop
                 lock (_searchLock)
                 {
                     SendBestMove(result.BestMove);
-                    SendSearchStatistics(result);
+                    if (_sendSearchStatistics)
+                        SendSearchStatistics(result);
                 }
             }
             finally

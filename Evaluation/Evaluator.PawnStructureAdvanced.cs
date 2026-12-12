@@ -107,17 +107,25 @@ public static partial class Evaluator
 
     /// <summary>
     /// Add hole score for both sides (squares near the king not controlled by any own pawn).
+    /// Holes only matter while non-pawn pieces remain to occupy them, so the
+    /// term fades out with game phase.
     /// </summary>
     /// <param name="pos">Position to evaluate.</param>
     /// <param name="mg">Middlegame score accumulator.</param>
     /// <param name="eg">Endgame score accumulator.</param>
     internal static void AddHoles(Position pos, ref int mg, ref int eg)
     {
+        int phase = ComputePhase(pos);
+        if (phase == 0)
+            return;
+
         (int whiteMg, int whiteEg) = HolesFor(pos, white: true);
         (int blackMg, int blackEg) = HolesFor(pos, white: false);
 
-        mg += whiteMg - blackMg;
-        eg += whiteEg - blackEg;
+        int holesMg = whiteMg - blackMg;
+        int holesEg = whiteEg - blackEg;
+        mg += holesMg * phase / MaxPhase;
+        eg += holesEg * phase / MaxPhase;
     }
 
     /// <summary>
@@ -137,6 +145,7 @@ public static partial class Evaluator
         int kingRank = kingSq >> 3;
 
         ulong ownPawns = pos.Pieces[(int)(white ? Piece.WhitePawn : Piece.BlackPawn)];
+        ulong occupied = pos.AllOccupied;
 
         // Pawn attack table: squares that a pawn on `sq` attacks.
         // For finding holes, we invert: which pawns attack square `target`?
@@ -161,6 +170,12 @@ public static partial class Evaluator
                 if (!white && r < 4) continue;  // black's side: ranks 4-7
 
                 int targetSq = r * 8 + f;
+
+                // A hole is an empty square. Counting squares occupied by a
+                // piece (including the king itself) as holes inflated the score
+                // for the side facing the enemy king.
+                if ((occupied & (1UL << targetSq)) != 0)
+                    continue;
 
                 // Is the target attacked by any own pawn?
                 bool pawnControls = PawnAttacksSquare(ownPawns, white, targetSq);

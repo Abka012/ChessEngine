@@ -316,4 +316,71 @@ public class PgnWriterTests
         for (int i = 0; i < uciMoves.Count; i++)
             Assert.Equal(uciMoves[i], parsed.Moves[i]);
     }
+
+    [Fact]
+    public void StandardOpening_WithVerifiedHistory_StartsAtMove1()
+    {
+        // Scotch opening history: 1.e4 e5 2.Nf3 Nc6 3.d4 exd4, then 4.Nxd4
+        string fen = MatchRunner.DefaultOpenings[0];
+        string[] history = MatchRunner.DefaultOpeningMoves[0]!.ToArray();
+        var uciMoves = new List<string> { "f3d4" };
+
+        string pgn = PgnWriter.WriteGame("White", "Black", "1-0", uciMoves, fen, history.ToList());
+
+        // History replays from Fen.Initial, so no SetUp/FEN headers and numbering starts at 1.
+        Assert.DoesNotContain("[SetUp", pgn);
+        Assert.DoesNotContain("[FEN", pgn);
+        Assert.Contains("1. e4 e5", pgn);
+        Assert.Contains("2. Nf3 Nc6", pgn);
+        Assert.Contains("3. d4 exd4", pgn);
+        Assert.Contains("4. Nxd4", pgn);
+    }
+
+    [Fact]
+    public void CustomFen_WithoutHistory_UsesSetUpAndFenHeaders()
+    {
+        string fen = "r1bqkbnr/pppp1ppp/2n5/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 4";
+        var uciMoves = new List<string> { "f3d4" };
+
+        string pgn = PgnWriter.WriteGame("White", "Black", "1-0", uciMoves, fen);
+
+        Assert.Contains("[SetUp \"1\"]", pgn);
+        Assert.Contains($"[FEN \"{fen}\"]", pgn);
+        // Numbering starts from the FEN's fullmove counter (4).
+        Assert.Contains("4. Nxd4", pgn);
+    }
+
+    [Fact]
+    public void CustomFen_WithValidHistory_ReplaysFromInitial()
+    {
+        // A custom FEN reached by a known 3-ply sequence: 1.e4 e5 2.Nf3 (black to move).
+        string fen = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2";
+        string[] history = { "e2e4", "e7e5", "g1f3" };
+        var uciMoves = new List<string> { "g8f6" };
+
+        string pgn = PgnWriter.WriteGame("White", "Black", "1-0", uciMoves, fen, history.ToList());
+
+        // History replays from Fen.Initial, so no SetUp/FEN headers.
+        Assert.DoesNotContain("[SetUp", pgn);
+        Assert.DoesNotContain("[FEN", pgn);
+        Assert.Contains("1. e4 e5", pgn);
+        Assert.Contains("2. Nf3 Nf6", pgn);
+    }
+
+    [Fact]
+    public void CustomFen_WithInvalidHistory_FallsBackToFenBased()
+    {
+        // History (3 plies ending on Black's turn) doesn't match a White-to-move FEN.
+        string fen = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2";
+        var badHistory = new List<string> { "e2e4", "e7e5", "g1f3" };
+        // From the initial position (white to move), Nc3 is legal.
+        var uciMoves = new List<string> { "b1c3" };
+
+        string pgn = PgnWriter.WriteGame("White", "Black", "1-0", uciMoves, fen, badHistory);
+
+        Assert.Contains("[SetUp \"1\"]", pgn);
+        Assert.Contains($"[FEN \"{fen}\"]", pgn);
+        // Numbering starts from the FEN's fullmove counter (2), White to move.
+        Assert.Contains("2. Nc3", pgn);
+    }
 }

@@ -22,6 +22,13 @@ public sealed class SearchLimits
     /// <summary>Maximum nodes to search.</summary>
     public long MaxNodes { get; set; } = long.MaxValue;
 
+    /// <summary>
+    /// Clear the transposition table before searching. Set for fixed-depth
+    /// analysis searches so their result does not depend on positions searched
+    /// earlier in the same process; clock games keep the table across moves.
+    /// </summary>
+    public bool ClearTable { get; set; }
+
     /// <summary>Cancellation token to stop the search.</summary>
     public CancellationToken Token { get; set; }
 
@@ -34,7 +41,13 @@ public sealed class SearchLimits
     /// </summary>
     public IReadOnlyList<ulong>? GameHistory { get; set; }
 
-    public static SearchLimits Depth(int depth) => new() { MaxDepth = depth };
+    public static SearchLimits Depth(int depth) => new()
+    {
+        MaxDepth = depth,
+        // Fixed-depth analysis must not inherit entries from earlier searches;
+        // those can change both the chosen move and the reported seldepth.
+        ClearTable = true,
+    };
     public static SearchLimits Movetime(int milliseconds) =>
         new() { SoftLimit = TimeSpan.FromMilliseconds(milliseconds),
                 HardLimit = TimeSpan.FromMilliseconds(milliseconds) };

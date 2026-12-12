@@ -15,6 +15,7 @@ public static partial class Search
         List<ulong> repetition,
         int gameHistoryCount)
     {
+        RecordPly(ply);
         limits.Token.ThrowIfCancellationRequested();
 
         if ((nodes & 2047) == 0)

@@ -130,16 +130,18 @@ public static partial class Evaluator
         }
 
         // --- King in open file ---
-        // Enemy king on open file (no pawns) + own heavy pieces → bonus (we can attack).
+        // Enemy king on open file (no pawns) + own heavy pieces on that file
+        // → bonus (we can attack along the file).
         ulong enemyKingFileMask = FileMask(enemyKingFile);
         ulong allPawns = pos.Pieces[(int)Piece.WhitePawn] | pos.Pieces[(int)Piece.BlackPawn];
+        ulong occupied = pos.AllOccupied;
         bool enemyKingFileOpen = (allPawns & enemyKingFileMask) == 0;
         if (enemyKingFileOpen)
         {
             ulong ownHeavy = white
                 ? (pos.Pieces[(int)Piece.WhiteRook] | pos.Pieces[(int)Piece.WhiteQueen])
                 : (pos.Pieces[(int)Piece.BlackRook] | pos.Pieces[(int)Piece.BlackQueen]);
-            int heavyCount = BitOperations.PopCount(ownHeavy);
+            int heavyCount = BitOperations.PopCount(ownHeavy & enemyKingFileMask);
             if (heavyCount > 0)
             {
                 mg += EnemyKingOpenFileMg * Math.Min(heavyCount, 2);
@@ -147,7 +149,9 @@ public static partial class Evaluator
             }
         }
 
-        // Own king on open file (no pawns) + enemy heavy pieces → penalty (we are exposed).
+        // Own king on open file (no pawns) + enemy heavy pieces on that file
+        // → penalty (we are exposed). Heavy pieces elsewhere do not create
+        // pressure on this file, so they must not trigger the penalty.
         ulong ownKingFileMask = FileMask(ownKingFile);
         bool ownKingFileOpen = (allPawns & ownKingFileMask) == 0;
         if (ownKingFileOpen)
@@ -155,7 +159,7 @@ public static partial class Evaluator
             ulong enemyHeavy = white
                 ? (pos.Pieces[(int)Piece.BlackRook] | pos.Pieces[(int)Piece.BlackQueen])
                 : (pos.Pieces[(int)Piece.WhiteRook] | pos.Pieces[(int)Piece.WhiteQueen]);
-            int heavyCount = BitOperations.PopCount(enemyHeavy);
+            int heavyCount = BitOperations.PopCount(enemyHeavy & ownKingFileMask);
             if (heavyCount > 0)
             {
                 mg += OwnKingOpenFileMg * Math.Min(heavyCount, 2);

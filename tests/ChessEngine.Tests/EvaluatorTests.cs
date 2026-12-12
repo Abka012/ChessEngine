@@ -60,4 +60,33 @@ public class EvaluatorTests
         Assert.InRange(phaseMidgame, 1, Evaluator.MaxPhase - 1);
         Assert.Equal(0, phaseEndgame);
     }
+
+    [Fact]
+    public void KingOpenFilePenalty_RequiresEnemyHeavyPieceOnTheFile()
+    {
+        // White king on the open e-file; the black rook is on a8, not e8.
+        Position rookElsewhere = Fen.Parse(
+            "r2k4/ppp2ppp/8/8/8/8/PPP2PPP/R3K3 w - - 0 1");
+        // Same, but the black rook is on the e-file, so the king is exposed.
+        Position rookOnFile = Fen.Parse(
+            "3kr3/ppp2ppp/8/8/8/8/PPP2PPP/R3K3 w - - 0 1");
+
+        Assert.Equal((0, 0), Evaluator.KingAttackFor(rookElsewhere, white: true));
+        Assert.Equal((-30, -40), Evaluator.KingAttackFor(rookOnFile, white: true));
+    }
+
+    [Fact]
+    public void Holes_DoNotCountOccupiedSquares()
+    {
+        Position empty = Fen.Parse("4k3/8/8/8/8/8/PPP5/4K3 w - - 0 1");
+        Position knightOnD2 = Fen.Parse("4k3/8/8/8/8/8/PPPN4/4K3 w - - 0 1");
+
+        (int emptyMg, int emptyEg) = Evaluator.HolesFor(empty, white: true);
+        (int knightMg, int knightEg) = Evaluator.HolesFor(knightOnD2, white: true);
+
+        // d2 was an empty, undefended square in the king zone; a piece there
+        // is not a hole, so exactly one hole penalty disappears.
+        Assert.Equal(emptyMg + 15, knightMg);
+        Assert.Equal(emptyEg + 20, knightEg);
+    }
 }

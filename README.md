@@ -48,13 +48,21 @@ dotnet run --project chess-engine.csproj -c Release -- --match --games 60 --move
 dotnet run --project chess-engine.csproj -c Release -- --match --games 200 --movetime 100 \
     --sprt 5 --min-games 20 --no-pgn
 
+# Clock match (3+2) with per-move diagnostics
+dotnet run --project chess-engine.csproj -c Release -- --match --games 2 \
+    --clock-base-ms 180000 --clock-inc-ms 2000 --move-stats
+
 # UCI mode (for GUIs)
 dotnet run --project chess-engine.csproj -c Release -- --uci
 ```
 
 Options: `--bench`, `--depth`, `--match`, `--games`, `--movetime`, `--concurrency`,
 `--no-pgn`, `--engine`, `--engine-args`, `--opponent`, `--opponent-args`,
-`--opening-file`, `--sprt`, `--min-games`, `--uci`.
+`--opening-file`, `--opening-mode`, `--opening-seed`, `--sprt`, `--min-games`,
+`--uci`, `--clock-base-ms`, `--clock-inc-ms`, `--move-overhead`,
+`--time-horizon`, `--time-fraction`, `--hard-multiplier`, `--increment-fraction`,
+`--min-think-ms`, `--move-stats`, `--move-cap`, `--no-book`, `--book-seed`,
+`--book-max-ply`, `--book-variety`.
 
 ## Option 1 — Match vs Stockfish
 
@@ -65,7 +73,7 @@ swapping, and concurrency. Results include W/L/D, score, and Elo estimate.
 Formats:
 - **Fixed depth** (5, 10, 15) — `go depth N`
 - **Fixed move time** (100ms, 500ms, 1s, 5s) — `go movetime N`
-- **Clock-based** (1+0, 3+2, 5+0, 10+5) — `go wtime/btime/winc/binc`
+- **Clock-based** (1+0, 3+2, 5+0, 10+5, 15+10) — `go wtime/btime/winc/binc`
 
 ```bash
 CHESS_ENGINE_STOCKFISH=/path/to/stockfish \
@@ -115,9 +123,23 @@ setoption name Book Variety value 5
 setoption name Book Seed value 42
 ```
 
+## Opening schedules
+
+`--opening-mode variety` (default) assigns a different opening to consecutive
+games when possible. `--opening-mode paired` assigns the same opening to pairs
+of games with colors swapped for fairer strength comparisons. `--opening-seed`
+makes the schedule reproducible; without it, each match uses a fresh random
+schedule. Duplicate opening positions are removed from the default pool.
+
 ## Search Statistics
 
-After each search, the engine prints a `Search Statistics` block with:
+The post-`bestmove` `Search Statistics` block is opt-in for GUI compatibility:
+
+```
+setoption name Search Statistics value true
+```
+
+The match runner enables it automatically. The block contains:
 - Requested/Completed depth, best move, evaluation, nodes, NPS, time
 - TT hits, beta cutoffs, quiescence nodes, book move flag, search status
 
@@ -141,9 +163,11 @@ Search Status: Completed
 
 ## PGN Output
 
-Match games include full PGN output with proper SAN notation, `[SetUp "1"]`/`[FEN "..."]`
-headers for custom starting positions, and correct move numbering derived from the
-starting FEN's fullmove counter (or from complete move history when available).
+Match games include full PGN output with proper SAN notation. Built-in opening
+positions carry verified move histories, so their games begin at move 1 without
+`[SetUp "1"]`/`[FEN "..."]` headers. Those headers are used only for genuine
+custom starting positions that have no verified history, and moves are never
+fabricated.
 
 
 ## Environment variables

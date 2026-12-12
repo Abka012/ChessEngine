@@ -77,14 +77,23 @@ internal static class MatchMenu
         Console.WriteLine($"{result.EngineBName} wins:   {result.EngineBWins}");
         Console.WriteLine($"Draws:         {result.Draws}");
         Console.WriteLine($"Score:         {result.EngineAScore:F2} / {result.TotalGames} ({result.EngineAPercent:F1}%)");
-        if (!double.IsNaN(result.EloConfidenceInterval))
+        if (!result.EloIsReliable)
         {
-            Console.WriteLine($"Elo estimate:  {result.EloEstimate:+0.0;-0.0} +/- {result.EloConfidenceInterval:F0}");
+            Console.WriteLine($"Elo estimate:  n/a (need {MatchResult.MinGamesForElo} games for a reliable estimate, " +
+                              $"have {result.TotalGames})");
+        }
+        else if (!result.EloIsDefined)
+        {
+            Console.WriteLine($"Elo estimate:  n/a (score {result.EngineAScore:F1}/{result.TotalGames} " +
+                              "has no finite rating difference)");
         }
         else
         {
-            Console.WriteLine($"Elo estimate:  {result.EloEstimate:+0.0;-0.0} (too few games for CI)");
+            Console.WriteLine($"Elo estimate:  {result.EloEstimate:+0.0;-0.0} +/- {result.EloConfidenceInterval:F0}");
         }
+
+        if (result.TotalGames > 0)
+            MatchReport.PrintMatchStatistics(result);
 
         if (result.Sprt is { } sprtResult)
         {

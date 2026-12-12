@@ -14,13 +14,34 @@ public sealed class UciEngine : IDisposable
     private readonly StreamReader _output;
     private readonly object _lock = new();
 
+    private Task<string?>? _pendingRead;
     private string _engineName = "unknown";
+    private bool _disposed;
 
     public string EngineName => _engineName;
     public bool IsReady { get; private set; }
 
-    public UciEngine(string path, string? arguments = null)
+    /// <summary>
+    /// Whether <see cref="Go"/> should read the post-<c>bestmove</c> statistics
+    /// block. Callers can enable this after the UCI handshake based on the
+    /// engine name.
+    /// </summary>
+    public bool ExpectSearchStatistics { get; set; }
+
+    /// <summary>Last line written to the engine's stderr, for diagnostics.</summary>
+    public string? LastErrorLine { get; private set; }
+
+    /// <param name="path">Engine executable.</param>
+    /// <param name="arguments">Command-line arguments.</param>
+    /// <param name="expectSearchStatistics">
+    /// Read the human-readable "Search Statistics" block our engine writes after
+    /// <c>bestmove</c>. Upstream engines such as Stockfish do not emit it, so
+    /// this stays off for them to avoid waiting for data that never arrives.
+    /// </param>
+    public UciEngine(string path, string? arguments = null, bool expectSearchStatistics = false)
     {
+        ExpectSearchStatistics = expectSearchStatistics;
+
         var psi = new ProcessStartInfo
         {
             FileName = path,
@@ -37,6 +58,22 @@ public sealed class UciEngine : IDisposable
 
         _input = _process.StandardInput;
         _output = _process.StandardOutput;
+
+        // Drain stderr so a chatty engine cannot block on a full pipe.
+        _ = Task.Run(DrainStandardError);
+    }
+
+    private void DrainStandardError()
+    {
+        try
+        {
+            while (_process.StandardError.ReadLine() is { } line)
+                LastErrorLine = line;
+        }
+        catch
+        {
+            // The process was disposed while the drain was active.
+        }
     }
 
     public static UciEngine CreateFromDefaultLocation()
@@ -79,31 +116,64 @@ public sealed class UciEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Read one line with a timeout. The previous implementation used
+    /// <see cref="StreamReader.Peek"/>, which blocks when no data is available,
+    /// so the timeout could never fire. Keeping a single pending read also makes
+    /// process exit and EOF observable.
+    /// </summary>
     private string ReadLine(TimeSpan timeout)
     {
-        DateTime deadline = DateTime.Now.Add(timeout);
-        while (true)
-        {
-            TimeSpan remaining = deadline - DateTime.Now;
-            if (remaining <= TimeSpan.Zero)
-                throw new TimeoutException("Stockfish did not respond in time");
+        if (timeout <= TimeSpan.Zero)
+            throw new TimeoutException("UCI engine did not respond in time");
 
-            if (_output.Peek() >= 0 || !_process.HasExited)
+        var timer = Stopwatch.StartNew();
+        Task<string?> task = _pendingRead ??= _output.ReadLineAsync();
+
+        while (!task.IsCompleted)
+        {
+            if (timer.Elapsed >= timeout)
+                throw new TimeoutException(
+                    $"UCI engine did not respond within {timeout.TotalMilliseconds:F0} ms");
+
+            if (_process.HasExited)
             {
-                string? line = _output.ReadLine();
-                if (line != null)
-                    return line;
+                // Give the pending read a moment to observe the closed pipe.
+                if (task.Wait(50))
+                    break;
+                throw new EndOfStreamException("UCI engine process exited unexpectedly");
             }
 
-            Thread.Sleep(5);
+            Thread.Sleep(2);
         }
+
+        string? line;
+        try
+        {
+            line = task.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _pendingRead = null;
+        }
+
+        if (line is null)
+            throw new EndOfStreamException("UCI engine closed its output stream");
+
+        return line;
     }
 
     private string WaitForLine(Predicate<string> match, TimeSpan timeout)
     {
+        var timer = Stopwatch.StartNew();
         while (true)
         {
-            string line = ReadLine(timeout);
+            TimeSpan remaining = timeout - timer.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+                throw new TimeoutException(
+                    $"UCI engine did not respond within {timeout.TotalMilliseconds:F0} ms");
+
+            string line = ReadLine(remaining);
 
             if (line.StartsWith("id name "))
             {
@@ -127,6 +197,11 @@ public sealed class UciEngine : IDisposable
         IsReady = false;
         Send(UciProtocol.Uci);
         WaitForLine(l => l == "uciok", TimeSpan.FromSeconds(10));
+
+        // Our engine's post-bestmove statistics are opt-in so that GUIs which
+        // do not expect extra output stay compatible.
+        if (ExpectSearchStatistics)
+            Send("setoption name Search Statistics value true");
     }
 
     /// <summary>
@@ -147,10 +222,29 @@ public sealed class UciEngine : IDisposable
 
     public void Quit()
     {
-        try { Send(UciProtocol.Quit); } catch { }
-        _process.WaitForExit(5000);
-        _input.Dispose();
-        _output.Dispose();
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        try
+        {
+            if (!_process.HasExited)
+            {
+                Send(UciProtocol.Quit);
+                if (!_process.WaitForExit(5000))
+                {
+                    try { _process.Kill(entireProcessTree: true); } catch { }
+                    _process.WaitForExit(1000);
+                }
+            }
+        }
+        catch
+        {
+            // The process may already have exited or been killed.
+        }
+
+        try { _input.Dispose(); } catch { }
+        try { _output.Dispose(); } catch { }
         _process.Dispose();
     }
 
@@ -165,11 +259,22 @@ public sealed class UciEngine : IDisposable
     }
 
     /// <summary>
-    /// Parsed statistics from a UCI engine's <c>info</c> lines during a search.
+    /// Parsed statistics from a UCI engine's <c>info</c> lines and, when
+    /// available, its post-<c>bestmove</c> statistics block.
     /// </summary>
     public sealed class SearchStats
     {
         public int Depth { get; set; }
+        public int RequestedDepth { get; set; }
+        /// <summary>Deepest fully completed iteration, or -1 when unknown.</summary>
+        public int CompletedDepth { get; set; } = -1;
+
+        /// <summary>
+        /// Deepest ply reached including quiescence/extensions (UCI
+        /// <c>seldepth</c>). Zero when the engine did not report it.
+        /// </summary>
+        public int SelDepth { get; set; }
+
         public long Nodes { get; set; }
         public double TimeMs { get; set; }
         public long Nps { get; set; }
@@ -177,6 +282,17 @@ public sealed class UciEngine : IDisposable
         public int ScoreCp { get; set; }
         public int ScoreMate { get; set; }
         public string? PrincipalVariation { get; set; }
+        public string Status { get; set; } = "";
+
+        /// <summary>
+        /// Wall-clock time from sending <c>go</c> until <c>bestmove</c> was
+        /// received. This is the time that matters to the match clock; parsing
+        /// the optional statistics block afterwards must not consume clock time.
+        /// </summary>
+        public double WallTimeMs { get; set; }
+
+        /// <summary>Whether the post-search statistics block was received.</summary>
+        public bool HasStatisticsBlock { get; set; }
 
         /// <summary>Whether the move came from the opening book (not a search).</summary>
         public bool IsBookMove { get; set; }
@@ -195,46 +311,189 @@ public sealed class UciEngine : IDisposable
     /// <param name="movetime">Fixed time per move (ms), or null.</param>
     /// <param name="cancellationToken">Token to cancel the wait.</param>
     /// <param name="stats">Output search statistics parsed from info lines.</param>
+    /// <param name="timeoutOverride">Optional response timeout for tests or callers.</param>
+    /// <param name="moves">Moves to append to <c>position fen</c>, preserving game history.</param>
+    /// <param name="whiteToMove">Side to move when it cannot be inferred from the FEN (for example when moves are appended).</param>
     /// <returns>The bestmove UCI string from the engine.</returns>
     public string Go(string positionFen, int? wtime = null, int? btime = null,
         int? winc = null, int? binc = null, int? depth = null, int? nodes = null,
         int? movetime = null, CancellationToken cancellationToken = default,
-        SearchStats? stats = null)
+        SearchStats? stats = null, TimeSpan? timeoutOverride = null,
+        IEnumerable<string>? moves = null, bool? whiteToMove = null,
+        TimeManagementOptions? timeOptions = null)
     {
-        Send(UciProtocol.Position(positionFen));
+        _ = cancellationToken;
+
+        var responseTimer = Stopwatch.StartNew();
+        Send(UciProtocol.Position(positionFen, moves));
         Send(UciProtocol.Go(wtime, btime, winc, binc, depth: depth, nodes: nodes, movetime: movetime));
 
-        TimeSpan timeout = movetime.HasValue
-            ? TimeSpan.FromMilliseconds(movetime.Value * 2)
-            : TimeSpan.FromSeconds(30);
+        TimeSpan timeout = timeoutOverride ?? ComputeTimeout(
+            positionFen, wtime, btime, winc, binc, depth, nodes, movetime,
+            whiteToMove, timeOptions);
 
         var collected = new SearchStats();
+        bool inStatsBlock = false;
+
         string line = WaitForLine(l =>
         {
-            if (l.StartsWith("bestmove "))
+            if (l.StartsWith("bestmove ", StringComparison.Ordinal))
                 return true;
 
-            // Parse info lines for statistics.
-            if (l.StartsWith("info ") && stats is not null)
+            if (l.StartsWith("info ", StringComparison.Ordinal))
             {
                 ParseInfoLine(l, collected);
+                inStatsBlock = false;
             }
+            else if (l.StartsWith("Search Statistics", StringComparison.OrdinalIgnoreCase))
+            {
+                inStatsBlock = true;
+                collected.HasStatisticsBlock = true;
+            }
+            else if (inStatsBlock)
+            {
+                if (l.Length == 0)
+                    inStatsBlock = false;
+                else
+                    ParseSearchStatisticsLine(l, collected);
+            }
+
             return false;
         }, timeout);
 
-        stats?.Depth = collected.Depth;
-        stats?.Nodes = collected.Nodes;
-        stats?.TimeMs = collected.TimeMs;
-        stats?.Nps = collected.Nps;
-        stats?.TThits = 0;
-        stats?.ScoreCp = collected.ScoreCp;
-        stats?.ScoreMate = collected.ScoreMate;
-        stats?.PrincipalVariation = collected.PrincipalVariation;
-        // Book moves are detected by depth=0, nodes=1, time=0 (our engine sends
-        // info depth 0 score cp 0 nodes 1 time 0 for book moves).
-        stats?.IsBookMove = collected.Depth == 0 && collected.Nodes == 1 && collected.TimeMs == 0;
+        collected.WallTimeMs = responseTimer.Elapsed.TotalMilliseconds;
+
+        // Our engine writes a human-readable statistics block after bestmove.
+        // Read it now so TT hits, requested/completed depth, and the search
+        // status are not lost. Other engines are not queried for this block.
+        // A block that already finished before bestmove needs no extra read.
+        bool statsBlockOpen = inStatsBlock ||
+            (ExpectSearchStatistics && !collected.HasStatisticsBlock);
+        if (statsBlockOpen)
+        {
+            ReadSearchStatisticsBlock(collected, TimeSpan.FromSeconds(2),
+                started: inStatsBlock || collected.HasStatisticsBlock);
+        }
+
+        if (stats is not null)
+            CopyStats(collected, stats, depth);
 
         return line.Substring("bestmove ".Length).Trim();
+    }
+
+    private void ReadSearchStatisticsBlock(SearchStats collected, TimeSpan timeout, bool started)
+    {
+        var timer = Stopwatch.StartNew();
+
+        while (true)
+        {
+            TimeSpan remaining = timeout - timer.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+                return;
+
+            string line;
+            try
+            {
+                line = ReadLine(remaining);
+            }
+            catch (TimeoutException)
+            {
+                return;
+            }
+            catch (EndOfStreamException)
+            {
+                return;
+            }
+
+            if (!started)
+            {
+                if (line.Length == 0)
+                    return;
+                if (!line.StartsWith("Search Statistics", StringComparison.OrdinalIgnoreCase))
+                    return;
+                started = true;
+                collected.HasStatisticsBlock = true;
+                continue;
+            }
+
+            if (line.Length == 0)
+                return;
+
+            ParseSearchStatisticsLine(line, collected);
+        }
+    }
+
+    private static void CopyStats(SearchStats from, SearchStats to, int? requestedDepth)
+    {
+        to.Depth = from.Depth;
+        to.CompletedDepth = from.CompletedDepth >= 0 ? from.CompletedDepth : from.Depth;
+        to.SelDepth = from.SelDepth;
+        to.RequestedDepth = from.RequestedDepth > 0
+            ? from.RequestedDepth
+            : (requestedDepth ?? 0);
+        to.Nodes = from.Nodes;
+        to.TimeMs = from.TimeMs;
+        to.Nps = from.Nps;
+        to.TThits = from.TThits;
+        to.ScoreCp = from.ScoreCp;
+        to.ScoreMate = from.ScoreMate;
+        to.PrincipalVariation = from.PrincipalVariation;
+        to.Status = from.Status;
+        to.HasStatisticsBlock = from.HasStatisticsBlock;
+        to.WallTimeMs = from.WallTimeMs;
+
+        // Fallback detection for engines (or old builds) that do not send the
+        // statistics block: our book moves use depth 0, nodes 1, time 0.
+        to.IsBookMove = from.HasStatisticsBlock
+            ? from.IsBookMove
+            : from.Depth == 0 && from.Nodes == 1 && from.TimeMs == 0;
+    }
+
+    /// <summary>
+    /// Choose a response timeout from the actual move constraints. The old
+    /// fixed 30 s limit cut off legitimate 10+5 and 15+10 searches.
+    /// </summary>
+    internal static TimeSpan ComputeTimeout(string positionFen,
+        int? wtime, int? btime, int? winc, int? binc,
+        int? depth, int? nodes, int? movetime, bool? whiteToMove = null,
+        TimeManagementOptions? timeOptions = null)
+    {
+        if (movetime is > 0)
+            return TimeSpan.FromMilliseconds(movetime.Value * 2.0 + 5000);
+
+        bool movingSideWhite = whiteToMove ?? true;
+        if (!whiteToMove.HasValue)
+        {
+            string[] fields = positionFen.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length > 1 && fields[1] == "b")
+                movingSideWhite = false;
+        }
+
+        int? myTime = movingSideWhite ? wtime : btime;
+        int? myInc = movingSideWhite ? winc : binc;
+
+        if (myTime is > 0)
+        {
+            var limits = TimeManager.FromGo(myTimeMs: myTime, myIncMs: myInc,
+                overheadMs: 0, options: timeOptions);
+            double hardMs = limits.HardLimit?.TotalMilliseconds ?? myTime.Value;
+
+            // This is a hang detector, not a time-management decision. For
+            // clocks up to three minutes, allow the full remaining clock; for
+            // longer clocks, allow at least three minutes (or 3x our own hard
+            // limit, whichever is larger). That way a legal but slow opponent
+            // move is not cut off merely because it exceeds our allocation.
+            double allowedMs = Math.Max(hardMs * 3.0, Math.Min(myTime.Value, 180_000));
+            double budgetMs = Math.Min(myTime.Value, allowedMs);
+            return TimeSpan.FromMilliseconds(budgetMs + 5000);
+        }
+
+        if (depth is > 0)
+            return TimeSpan.FromSeconds(Math.Max(30, Math.Min(depth.Value, 100) * 2.0));
+        if (nodes is > 0)
+            return TimeSpan.FromSeconds(30);
+
+        return TimeSpan.FromMinutes(5);
     }
 
     internal static void ParseInfoLine(string line, SearchStats stats)
@@ -246,7 +505,14 @@ public sealed class UciEngine : IDisposable
             {
                 case "depth":
                     if (int.TryParse(parts[i + 1], out int d))
+                    {
                         stats.Depth = d;
+                        stats.CompletedDepth = d;
+                    }
+                    break;
+                case "seldepth":
+                    if (int.TryParse(parts[i + 1], out int sd))
+                        stats.SelDepth = sd;
                     break;
                 case "nodes":
                     if (long.TryParse(parts[i + 1], out long n))
@@ -257,9 +523,7 @@ public sealed class UciEngine : IDisposable
                         stats.Nps = np;
                     break;
                 case "tbhits":
-                    if (long.TryParse(parts[i + 1], out long h))
-                        // tbhits from Stockfish is tablebase hits, not our TT hits
-                        break;
+                    // Stockfish's tbhits are tablebase hits, not our TT hits.
                     break;
                 case "score":
                     if (i + 2 < parts.Length)
@@ -282,6 +546,61 @@ public sealed class UciEngine : IDisposable
                         stats.TimeMs = t;
                     break;
             }
+        }
+    }
+
+    /// <summary>
+    /// Parse one line from the post-search statistics block, for example
+    /// <c>Completed Depth: 8</c> or <c>TT Hits: 1234</c>.
+    /// </summary>
+    internal static void ParseSearchStatisticsLine(string line, SearchStats stats)
+    {
+        int colon = line.IndexOf(':');
+        if (colon < 0)
+            return;
+
+        string key = line[..colon].Trim();
+        string value = line[(colon + 1)..].Trim();
+
+        switch (key)
+        {
+            case "Requested Depth":
+                if (int.TryParse(value, out int requested))
+                    stats.RequestedDepth = requested;
+                break;
+            case "Completed Depth":
+                if (int.TryParse(value, out int completed))
+                    stats.CompletedDepth = completed;
+                break;
+            case "Sel Depth":
+                if (int.TryParse(value, out int selDepth))
+                    stats.SelDepth = selDepth;
+                break;
+            case "Nodes":
+                if (long.TryParse(value, out long nodes))
+                    stats.Nodes = nodes;
+                break;
+            case "NPS":
+                if (long.TryParse(value, out long nps))
+                    stats.Nps = nps;
+                break;
+            case "Time":
+                // "12.34 ms"
+                int space = value.IndexOf(' ');
+                string timeText = space > 0 ? value[..space] : value;
+                if (double.TryParse(timeText, NumberStyles.Any, CultureInfo.InvariantCulture, out double time))
+                    stats.TimeMs = time;
+                break;
+            case "TT Hits":
+                if (long.TryParse(value, out long ttHits))
+                    stats.TThits = ttHits;
+                break;
+            case "Book Move":
+                stats.IsBookMove = value.Equals("Yes", StringComparison.OrdinalIgnoreCase);
+                break;
+            case "Search Status":
+                stats.Status = value;
+                break;
         }
     }
 

@@ -4,6 +4,13 @@ public sealed class SearchResult
     public Move BestMove { get; set; }
     public int Score { get; set; }
     public int Depth { get; set; }
+
+    /// <summary>
+    /// Deepest ply reached including quiescence and extensions (UCI
+    /// <c>seldepth</c>). Zero when the root was not searched (terminal/draw).
+    /// </summary>
+    public int SelDepth { get; set; }
+
     public long Nodes { get; set; }
     public TimeSpan Elapsed { get; set; }
     public string PrincipalVariation { get; set; } = "";

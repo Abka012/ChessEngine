@@ -12,6 +12,15 @@ public static partial class UciLoop
 
     private static void SendInfo(SearchResult r)
     {
+        Send(FormatInfo(r));
+    }
+
+    /// <summary>
+    /// Format a UCI <c>info</c> line. UCI time is integer milliseconds, so the
+    /// fractional part must not be emitted (some GUIs reject or misparse it).
+    /// </summary>
+    internal static string FormatInfo(SearchResult r)
+    {
         string score = Search.IsMateScore(r.Score)
             ? $"mate {Search.MateDistance(r.Score) * Math.Sign(r.Score)}"
             : $"cp {r.Score}";
@@ -19,10 +28,9 @@ public static partial class UciLoop
         long nps = r.Elapsed.TotalSeconds > 0
             ? (long)(r.Nodes / r.Elapsed.TotalSeconds)
             : 0;
-        Send(
-            $"info depth {r.Depth} score {score} nodes {r.Nodes} " +
-            $"time {r.Elapsed.TotalMilliseconds:F2} nps {nps} " +
-            $"tbhits 0{pv}");
+        long timeMs = Math.Max(0, (long)r.Elapsed.TotalMilliseconds);
+        return $"info depth {r.Depth} seldepth {r.SelDepth} score {score} nodes {r.Nodes} " +
+               $"time {timeMs} nps {nps} tbhits 0{pv}";
     }
 
     /// <summary>
@@ -41,6 +49,7 @@ public static partial class UciLoop
         Send("-----------------");
         Send($"Requested Depth: {r.RequestedDepth}");
         Send($"Completed Depth: {r.CompletedDepth}");
+        Send($"Sel Depth: {r.SelDepth}");
         Send($"Best Move: {(r.BestMove == default ? "0000" : r.BestMove.ToUci())}");
         string score = Search.IsMateScore(r.Score)
             ? $"mate {Search.MateDistance(r.Score) * Math.Sign(r.Score)}"
